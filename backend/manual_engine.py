@@ -142,6 +142,7 @@ COMMODITY_DICT = {
         ('纤维板', 'FB', 'DCE', ['纤维板', '中纤板']),
         ('胶合板', 'BB', 'DCE', ['胶合板', '细木工板']),
         ('纸浆', 'SP', 'SHFE', ['木浆', '针叶浆', '阔叶浆']),
+        ('胶版印刷纸', 'OP', 'SHFE', ['双胶纸', '胶版纸']),
         ('原木', 'LG', 'DCE', ['原木', '辐射松']),
     ],
 }
@@ -233,6 +234,23 @@ def seed_commodity_dict(s):
                                 aliases=e.dump(aliases),enabled=1,position=i_index))
                 s.flush()
     db.set_flag(s,'commodity-dict-v2')
+
+
+def add_offset_paper_commodity(s):
+    """Backfill OP for installations that already seeded their commodity catalog."""
+    flag = 'commodity-shfe-op-v1'
+    if db.has_flag(s, flag) or not db.has_flag(s, 'commodity-dict-v2'):
+        return
+    existing = s.scalar(select(Commodity.id).where(
+        (Commodity.code == 'OP') | (Commodity.name == '胶版印刷纸')).limit(1))
+    if existing is None:
+        pulp = _commodity(s, '纸浆')
+        if pulp is None or not pulp.parent_id:
+            return
+        last = s.scalar(select(func.max(Commodity.position)).where(Commodity.parent_id == pulp.parent_id)) or 0
+        s.add(Commodity(name='胶版印刷纸', code='OP', exchange='SHFE', parent_id=pulp.parent_id,
+                        enabled=1, position=last + 1, aliases=e.dump(['双胶纸', '胶版纸'])))
+    db.set_flag(s, flag)
 
 
 def tree(s):

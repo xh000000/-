@@ -1,6 +1,6 @@
 <template>
   <div class="viewpoints-page">
-    <PageContainer title="研报观点跟踪">
+    <PageContainer title="观点跟踪">
       <template #actions>
         <el-button v-if="user.role === 'admin'" text @click="rulesVisible = true">复盘规则</el-button>
       </template>

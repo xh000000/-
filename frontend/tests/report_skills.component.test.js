@@ -7,7 +7,7 @@ import {api} from '../src/api';
 import {user} from '../src/store/session';
 vi.mock('../src/api',()=>({api:vi.fn()}));
 vi.mock('../src/store/session',async()=>{const {ref}=await import('vue');return {user:ref({id:1,role:'researcher'}),library:ref([]),members:ref([{id:1,name:'发起人'},{id:2,name:'协作者'}])};});
-let wrapper, latest, current;
+let wrapper, latest, current, preview;
 const body=()=>new DOMWrapper(document.body);
 const button=(root,name)=>root.findAll('button').find(x=>x.text()===name);
 const field=name=>body().findAll('.el-form-item').find(x=>x.find('.el-form-item__label').text()===name);
@@ -19,10 +19,11 @@ async function ready(){await nextTick();await flushPromises();await new Promise(
 async function start(props={}){wrapper=mount(AiReportGenerator,{attachTo:document.body,props:{modelValue:true,report,...props},global:{plugins:[ElementPlus]}});await ready();}
 beforeEach(()=>{
  vi.clearAllMocks();user.value={id:1,role:'researcher'};latest=null;current=structuredClone(done);
+ preview={has_evidence:true,model_error:'',model:{model:'模拟模型'},sections:[{id:'s1',title:'市场',evidence}],skills:[skill]};
  api.mockImplementation(async(path,data)=>{
   if(path==='report-ai/skills'&&!data)return {revision:7,skills:[skill]};
   if(path==='report-ai/reports/2/latest')return {job:latest};
-  if(path==='report-ai/preview')return {model:{model:'模拟模型',base_url:'https://example.invalid/v1'},sections:[{id:'s1',title:'市场',evidence}],skills:[skill]};
+  if(path==='report-ai/preview')return preview;
   if(path==='report-ai/jobs')return {id:'j1'};
   if(path==='report-ai/jobs/j1')return current;
   if(path==='report-ai/jobs/j1/cancel'){current={...done,status:'已取消'};return {ok:true};}
@@ -33,6 +34,17 @@ afterEach(()=>{wrapper?.unmount();document.body.innerHTML='';});
 it('检查依据和 Skill 不会发起生成，也不保存研报',async()=>{
  await start();await button(body(),'检查研究依据').trigger('click');await ready();
  expect(api).toHaveBeenCalledWith('report-ai/preview',expect.objectContaining({report_id:2,version:3,skill_ids:['daily-research'],section_ids:['s1']}));
+ expect(api.mock.calls.some(([p])=>p==='report-ai/jobs')).toBe(false);
+});
+it('所有章节缺少依据或模型未配置时，仍可检查但不能生成',async()=>{
+ preview={...preview,has_evidence:false,model_error:'请配置模型',
+  sections:[{id:'s1',title:'市场',evidence:{...evidence,data:[],coverage:[{name:'铜',code:'CU',points:0}]}}]};
+ await start();await button(body(),'检查研究依据').trigger('click');await ready();
+ expect(body().text()).toContain('均缺少研究依据');
+ expect(body().text()).toContain('请配置模型');
+ await body().find('.el-collapse-item__header').trigger('click');await ready();
+ expect(body().text()).toContain('铜（CU）');
+ expect(button(body(),'生成所选章节候选').attributes('disabled')).toBeDefined();
  expect(api.mock.calls.some(([p])=>p==='report-ai/jobs')).toBe(false);
 });
 it('生成候选后必须核对才能保存，默认追加不覆盖文字',async()=>{

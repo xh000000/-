@@ -106,6 +106,19 @@ class ApprovalChecks(ReportCreation):
   self.assertEqual(sorted(x[0] for x in responses),[200,409],responses)
   with contextlib.closing(sqlite3.connect(Path(self.tmp.name)/'research.db')) as db:self.assertEqual(db.execute('select count(*) from publication_history where report_id=?',(rid,)).fetchone()[0],1)
   print('并发会签与并发发布通过',flush=True)
+ def test_transition_checks_confirmed_version_and_permissions(self):
+  self.assertEqual(self.flow('any')[0],200)
+  report=self.prepared()
+  data={'id':report['id'],'action':'提交','expected_status':report['status'],
+        'expected_workflow':report['workflow_state'],'expected_version':report['version']-1}
+  self.assertEqual(self.call(self.owner,'transition',data)[0],409)
+  self.assertEqual(self.report(report['id'])['status'],'草稿')
+  data['expected_version']=report['version']
+  self.assertEqual(self.call(self.owner,'transition',data)[0],200)
+  report=self.report(report['id'])
+  rejected={**data,'action':'通过','expected_status':report['status'],'expected_workflow':report['workflow_state']}
+  self.assertEqual(self.call(self.owner,'transition',rejected)[0],403)
+  self.assertEqual(self.call(self.clients['create-review'],'transition',rejected)[0],200)
  def test_flow_snapshot_and_validation(self):
   self.assertEqual(self.flow('any')[0],200);old=self.prepared()
   self.assertEqual(self.flow('sequential')[0],200);new=self.prepared()
@@ -203,7 +216,7 @@ app.publish_due()
    if worker.poll() is None:worker.terminate();worker.wait()
 
 def load_tests(loader, tests, pattern):
- names=['test_modes_and_rejection','test_concurrent_review_and_publish','test_flow_snapshot_and_validation','test_scheduled_publication','test_disabled_approver','test_withdraw_clears_schedule','test_disable_after_creation','test_withdraw_beats_inflight_scheduler']
+ names=['test_modes_and_rejection','test_concurrent_review_and_publish','test_transition_checks_confirmed_version_and_permissions','test_flow_snapshot_and_validation','test_scheduled_publication','test_disabled_approver','test_withdraw_clears_schedule','test_disable_after_creation','test_withdraw_beats_inflight_scheduler']
  return unittest.TestSuite(ApprovalChecks(n) for n in names)
 
 if __name__ == '__main__':unittest.main(verbosity=2)

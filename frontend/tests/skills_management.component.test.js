@@ -18,9 +18,9 @@ async function ready(){await nextTick();await flushPromises();await new Promise(
 async function start(){wrapper=mount(SkillsView,{attachTo:document.body,global:{plugins:[ElementPlus]}});await ready();}
 beforeEach(()=>{vi.clearAllMocks();user.value={role:'admin'};api.mockImplementation(async(path,data)=>data?{ok:true}:{revision:7,skills:[base,custom]});});
 afterEach(()=>{wrapper?.unmount();document.body.innerHTML='';});
-it('Skill 管理在工具箱且所有登录账号可见',()=>{
- const admin=filterMenu(MENU,{role:'admin'},{});expect(admin.find(g=>g.label==='工具箱').children.some(x=>x.path==='/system/skills')).toBe(true);expect(admin.find(g=>g.label==='系统设置').children.some(x=>x.path==='/system/skills')).toBe(false);
- for(const role of ['researcher','reviewer','compliance','publisher'])expect(filterMenu(MENU,{role},{}).some(g=>g.children?.some(x=>x.path==='/system/skills'))).toBe(true);
+it('Skill 管理在系统设置且仅管理员可进入菜单',()=>{
+ const admin=filterMenu(MENU,{role:'admin'},{});expect(admin.find(g=>g.label==='系统设置').children.some(x=>x.path==='/system/skills')).toBe(true);
+ for(const role of ['researcher','reviewer','compliance','publisher'])expect(filterMenu(MENU,{role},{}).some(g=>g.children?.some(x=>x.path==='/system/skills'))).toBe(false);
 });
 it('搜索后只显示命中项，内置 Skill 只有查看',async()=>{
  await start();await wrapper.find('input[aria-label="搜索技能"]').setValue('日度');await ready();expect(wrapper.text()).not.toContain('铜专题');

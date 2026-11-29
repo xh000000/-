@@ -1,7 +1,7 @@
 <template>
   <div>
     <template v-if="!draft">
-      <PageContainer title="研报分类树">
+      <PageContainer title="研报分类">
         <template #actions>
           <el-button type="primary" @click="openTreeDialog(null)">添加分类</el-button>
         </template>

@@ -14,7 +14,7 @@
         <el-button :loading="jobsLoading" @click="loadReportJobs">刷新任务</el-button>
       </div>
       <p v-if="jobsError" role="alert">{{ jobsError }}</p>
-      <p v-else-if="!reportJobs.length" class="caption">还没有生成任务。点击「AI 生成研报」开始；已有草稿也可在编辑器中继续生成。</p>
+      <p v-else-if="!reportJobs.length" class="caption">还没有生成任务。可在对话里指定已有草稿生成候选，也可从研报编辑器发起。</p>
       <div v-for="job in reportJobs" :key="job.id" class="report-job">
         <div><b>{{ job.title }}</b><span v-if="job.shared" class="caption"> · 协作任务 / {{ job.initiator }}</span><p class="caption">{{ (job.created_at || '').replace(/\.\d+(?= UTC$)/, '') }} · {{ job.result.stage || job.status }} · {{ job.result.completed || 0 }}/{{ job.result.total || 0 }} 章</p><p v-if="job.error" class="report-job-error">{{ job.error }}</p></div>
         <el-tag>{{ ['已完成','部分采用'].includes(job.status) ? '候选待确认' : job.status }}</el-tag>
@@ -22,7 +22,6 @@
       </div>
     </section>
     </el-drawer>
-    <NewReportDialog v-model="reportDialog" ai-mode @created="createdReport" />
 
     <el-alert
       v-if="status && !status.configured"
@@ -36,47 +35,65 @@
     </el-alert>
 
     <div v-if="status" class="agent-body">
-      <div class="panel agent-threads">
+      <aside class="panel agent-threads" aria-label="历史对话">
         <div class="agent-threads-head">
-          <b>对话线程</b>
-          <el-button size="small" type="primary" plain @click="newThread">＋ 新对话</el-button>
+          <b>历史对话</b>
+          <el-button size="small" type="primary" plain :disabled="streaming" @click="newThread">＋ 新对话</el-button>
         </div>
-        <div class="agent-threads-scroll">
+        <div v-if="threads.length" class="agent-thread-search">
+          <el-input v-model="threadSearch" clearable size="small" placeholder="搜索对话标题" aria-label="搜索对话标题" />
+        </div>
+        <div class="agent-threads-scroll" :aria-busy="threadsLoading">
           <div
-            v-for="t in threads"
+            v-for="t in filteredThreads"
             :key="t.id"
             class="agent-thread"
             :class="{ on: t.id === threadId }"
-            role="button"
-            tabindex="0"
-            @click="openThread(t)"
-            @keydown.enter="openThread(t)"
           >
-            <div class="agent-thread-row">
+            <button type="button" class="agent-thread-open" :disabled="streaming"
+              :aria-current="t.id === threadId ? 'true' : undefined" @click="openThread(t)">
               <span class="ellipsis agent-thread-title" :title="t.title || '新对话'">{{ t.title || '新对话' }}</span>
-              <span class="agent-thread-del tiny" title="删除线程（连同记忆）" @click.stop="removeThread(t)">删除</span>
-            </div>
-            <span class="tiny">{{ shortTime(t.updated_at) }}</span>
+              <span class="tiny">{{ shortTime(t.updated_at) }}</span>
+            </button>
+            <button class="agent-thread-del" type="button" :disabled="streaming"
+              :aria-label="'删除对话 ' + (t.title || '新对话')" @click="removeThread(t)">删除</button>
           </div>
-          <p v-if="!threads.length && !threadsLoading" class="caption agent-threads-empty">
+          <p v-if="threads.length && !filteredThreads.length" class="caption agent-threads-empty">没有匹配的对话</p>
+          <p v-else-if="!threads.length && !threadsLoading" class="caption agent-threads-empty">
             还没有对话，点上方「＋ 新对话」开始
           </p>
         </div>
-        <div v-if="canGenerate" class="agent-report-entry">
-          <span class="agent-entry-label">从研究到成稿</span>
-          <p>沿用分类模板和 Skill，生成有数据依据的研报候选。</p>
-          <el-button class="agent-report-button" @click="reportDialog = true"><el-icon><DocumentAdd /></el-icon><span>AI 生成研报</span></el-button>
-          <button class="agent-report-link" type="button" @click="router.push('/reports')">前往研报中心</button>
-        </div>
-      </div>
+      </aside>
 
-      <div class="panel agent-chat">
+      <section class="panel agent-chat" aria-label="AI 对话">
+        <header class="agent-chat-head">
+          <div class="agent-chat-title"><el-icon><ChatDotRound /></el-icon><strong class="ellipsis">{{ activeThreadTitle }}</strong></div>
+          <span v-if="readingThread || streaming" class="caption" role="status">{{ readingThread ? '正在加载历史对话' : '正在回答' }}</span>
+          <el-button v-if="threadRecords.length" size="small" link @click="recordsVisible = !recordsVisible">
+            {{ recordsVisible ? '收起操作记录' : '操作记录（' + threadRecords.length + '）' }}
+          </el-button>
+        </header>
         <div class="agent-messages" ref="scroller">
-          <div v-if="!messages.length" class="agent-welcome">
+          <section v-if="recordsVisible && threadRecords.length" class="agent-records" aria-label="操作记录">
+            <p class="caption">当前标签页记录 · {{ threadRecords.length }} 项</p>
+            <article v-for="record in threadRecords" :key="record.id">
+              <strong>{{ actionNames[record.action] }}</strong>
+              <el-tag size="small">{{ actionStates[record.status] }}</el-tag>
+              <span class="caption">{{ record.at ? new Date(record.at).toLocaleString('zh-CN') : '' }}</span>
+              <p v-if="record.message">{{ record.message }}</p>
+              <router-link v-if="record.route" :to="record.route">查看结果</router-link>
+              <AgentActionCard v-if="record.status === 'pending' && !liveActionIds.has(record.id)"
+                :proposal="record" :reference="{ id:record.id, userId:user.id, threadId }"
+                @receipt="receipt => updateAction({ id:record.id, userId:user.id, threadId }, receipt)" />
+            </article>
+          </section>
+          <div v-if="!messages.length && !readingThread" class="agent-welcome">
             <h3>{{ greeting }}，{{ userName }}</h3>
-            <p class="caption">我可以帮你查研报与指标数据、检索资料库，并把整理好的内容写成章节草稿。试试：</p>
-            <div class="agent-suggest">
-              <button v-for="s in suggestions" :key="s" type="button" @click="quick(s)">{{ s }}</button>
+            <div class="agent-suggest" aria-label="常用请求">
+              <button v-for="item in visibleSuggestions" :key="item.label" type="button" :disabled="!status.configured" @click="quick(item.prompt)">
+                <el-icon><component :is="item.icon" /></el-icon>
+                <span><strong>{{ item.label }}</strong><small>{{ item.prompt }}</small></span>
+              </button>
             </div>
           </div>
 
@@ -88,11 +105,17 @@
               <div v-if="m.tools?.length" class="agent-tools">
                 <span v-for="(t, j) in m.tools" :key="j" class="agent-tool" :title="t.output || '执行中…'">
                   {{ toolLabel(t.name) }}
-                  <b v-if="t.output">✓</b>
+                  <b v-if="t.output">{{ toolResultLabel(t.output) }}</b>
                   <span v-else class="agent-tool-running">…</span>
                 </span>
               </div>
               <div v-if="m.content" class="agent-bubble" v-html="render(m.content)"></div>
+              <div v-if="m.actions?.length" class="agent-action-list" aria-label="操作确认">
+                <strong>操作确认</strong>
+                <AgentActionCard v-for="(proposal, index) in m.actions" :key="index"
+                  :proposal="proposal" :reference="proposal.reference" :disabled="m.streaming || !!m.error || blockedActionIds.has(proposal.reference.id)"
+                  @receipt="receipt => updateAction(proposal.reference, receipt)" />
+              </div>
               <div v-if="m.streaming && !m.content" class="agent-typing">
                 <span></span><span></span><span></span>
               </div>
@@ -103,21 +126,23 @@
 
         <div class="agent-input">
           <el-input
+            ref="composer"
             v-model="input"
+            aria-label="输入问题或操作请求"
             type="textarea"
             :autosize="{ minRows: 2, maxRows: 6 }"
-            placeholder="输入问题，Ctrl+Enter 发送…"
-            :disabled="streaming"
+            placeholder="输入问题或操作请求…"
+            :disabled="streaming || readingThread || !status.configured"
             @keydown="onKey"
           />
           <div class="agent-input-bar">
-            <span class="tiny">内容由 AI 生成，数据以平台录入为准；写入章节均为候选草稿，须人工核对</span>
+            <span class="tiny">Ctrl / ⌘ + Enter 发送 · 系统操作需确认</span>
             <span class="grow"></span>
             <el-button v-if="streaming" @click="stop">停止</el-button>
-            <el-button v-else type="primary" :disabled="!input.trim()" @click="send">发送</el-button>
+            <el-button v-else type="primary" :disabled="!input.trim() || readingThread || !status.configured" @click="send">发送</el-button>
           </div>
         </div>
-      </div>
+      </section>
     </div>
     </PageContainer>
   </div>
@@ -126,15 +151,16 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { createdReportRoute } from '../utils/reportCreation';
-import { DocumentAdd } from '@element-plus/icons-vue';
-import NewReportDialog from '../components/NewReportDialog.vue';
+import { ChatDotRound, DataLine, DocumentAdd, Search, Refresh, Tickets, FolderOpened } from '@element-plus/icons-vue';
+import AgentActionCard from '../components/AgentActionCard.vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PageContainer from '../components/PageContainer.vue';
 import { api, del } from '../api';
 import { user } from '../store/session';
+import { actionNames, actionStates, actionRecords, clearActions, registerAction, updateAction, recordCandidateResult } from '../utils/agentActionRecords';
 
 const TOOL_LABELS = {
+  prepare_system_action: '准备系统操作',
   list_reports: '检索研报',
   get_report: '读取研报',
   search_indicators: '检索指标',
@@ -145,10 +171,12 @@ const TOOL_LABELS = {
 };
 
 const suggestions = [
-  '查一下平台里有哪些期货品种板块',
-  '帮我看看最近的研报列表',
-  '查一下铜库存最近的走势，做个小结',
-  '把今天宏观要闻的框架草稿写出来',
+  { label:'查指标', prompt:'查一下铜库存最近的走势，标出来源和日期', icon:DataLine },
+  { label:'查研报', prompt:'找出最近发布的铜研报并总结观点', icon:Search },
+  { label:'新建草稿', writer:true, prompt:'帮我新建一篇铜周报草稿', icon:DocumentAdd },
+  { label:'同步数据', writer:true, prompt:'帮我同步同花顺数据', icon:Refresh },
+  { label:'提取观点', writer:true, prompt:'提取最近一周已发布研报的候选观点', icon:Tickets },
+  { label:'插入素材', prompt:'把素材篮里的内容插入《铜周报》', icon:FolderOpened },
 ];
 
 const status = ref(null);
@@ -156,19 +184,32 @@ const threads = ref([]);
 const threadsLoading = ref(false);
 const threadId = ref('');
 const messages = ref([]);
+const recordsVisible = ref(false);
+const threadRecords = computed(() => actionRecords(user.value.id, threadId.value));
+const blockedActionIds = computed(() => new Set(threadRecords.value.filter(record =>
+  ['unknown','interrupted','staged'].includes(record.status)).map(record => record.id)));
+const liveActionIds = computed(() => new Set(messages.value.flatMap(message =>
+  (message.actions || []).map(proposal => proposal.reference.id))));
+
 const input = ref('');
+const composer = ref(null), threadSearch = ref(''), readingThread = ref(false);
+let threadLoad = 0;
+const filteredThreads = computed(() => {
+  const query = threadSearch.value.trim().toLowerCase();
+  return threads.value.filter(item => !query || (item.title || '新对话').toLowerCase().includes(query));
+});
+const activeThreadTitle = computed(() => threads.value.find(item => item.id === threadId.value)?.title || '新对话');
 const streaming = ref(false);
 const router = useRouter();
-const reportDialog = ref(false);
 const jobsVisible = ref(false);
 const activeJobCount = computed(() => reportJobs.value.filter(j => ['排队中','运行中'].includes(j.status)).length);
 const canGenerate = computed(() => ['admin', 'researcher'].includes(user.value.role));
+const visibleSuggestions = computed(() => suggestions.filter(item => !item.writer || canGenerate.value));
 const reportJobs = ref([]);
 const jobsLoading = ref(false);
 const jobsError = ref('');
 let jobsTimer;
 let disposed = false;
-const createdReport = (id, options) => router.push(createdReportRoute(id, options));
 const openReportJob = job => router.push({name:'editor',params:{id:job.report_id},query:job.editable ? {ai:'1'} : {}});
 async function loadReportJobs() {
   if (!canGenerate.value || jobsLoading.value || disposed) return;
@@ -198,6 +239,11 @@ const greeting = computed(() => {
 
 function toolLabel(name) {
   return TOOL_LABELS[name] || name;
+}
+
+function toolResultLabel(output) {
+  try { return JSON.parse(output)?.error ? '失败' : '已返回'; }
+  catch { return '已返回'; }
 }
 
 function shortTime(value) {
@@ -243,21 +289,32 @@ async function loadThreads() {
 
 async function openThread(t) {
   if (streaming.value) return;
+  const request = ++threadLoad;
+  readingThread.value = true;
   threadId.value = t.id;
+  recordsVisible.value = false;
   messages.value = [];
   try {
     const result = await api(`agent/threads/${t.id}/messages`);
+    if (request !== threadLoad) return;
     messages.value = (result.messages || []).map(m => ({ role: m.role, content: m.content }));
     scrollBottom();
   } catch (error) {
-    ElMessage.error(error.message || '读取历史消息失败');
+    if (request === threadLoad) ElMessage.error(error.message || '读取历史消息失败');
+  } finally {
+    if (request === threadLoad) readingThread.value = false;
   }
 }
 
 async function newThread() {
   if (streaming.value) return;
+  threadLoad++;
+  readingThread.value = false;
   threadId.value = '';
+  recordsVisible.value = false;
   messages.value = [];
+  input.value = '';
+  nextTick(() => composer.value?.focus?.());
 }
 
 async function removeThread(t) {
@@ -270,7 +327,8 @@ async function removeThread(t) {
   }
   try {
     await del(`agent/threads/${t.id}`);
-    if (threadId.value === t.id) { threadId.value = ''; messages.value = []; }
+    clearActions(user.value.id, t.id);
+    if (threadId.value === t.id) await newThread();
     await loadThreads();
   } catch (error) {
     ElMessage.error(error.message || '删除失败');
@@ -280,7 +338,7 @@ async function removeThread(t) {
 function quick(text) {
   if (streaming.value) return;
   input.value = text;
-  send();
+  nextTick(() => composer.value?.focus?.());
 }
 
 function onKey(event) {
@@ -300,8 +358,8 @@ async function ensureThread(title) {
 
 async function send() {
   const text = input.value.trim();
-  if (!text || streaming.value || !status.value?.configured) return;
-  const reply = reactive({ role: 'assistant', content: '', tools: [], error: '', streaming: true });
+  if (!text || streaming.value || readingThread.value || !status.value?.configured) return;
+  const reply = reactive({ role: 'assistant', content: '', tools: [], actions: [], error: '', streaming: true });
   messages.value.push({ role: 'user', content: text });
   input.value = '';
   messages.value.push(reply);
@@ -347,17 +405,34 @@ async function send() {
           else if (event.type === 'tool_end') {
             const tool = [...reply.tools].reverse().find(item => item.name === event.name && !item.output);
             if (tool) tool.output = event.output;
+            recordCandidateResult(user.value.id, tid, event.name, event.output);
+            if (event.name === 'prepare_system_action') {
+              try {
+                const proposal = JSON.parse(event.output);
+                if (proposal.status === 'awaiting_confirmation' && proposal.parameters &&
+                    ['create_draft','sync_source','extract_viewpoints','insert_basket','report_transition'].includes(proposal.action) &&
+                    !reply.actions.some(item => item.action === proposal.action && JSON.stringify(item.parameters) === JSON.stringify(proposal.parameters))) {
+                  reply.actions.push({ ...proposal, reference:registerAction(user.value.id, tid, proposal) });
+                }
+              } catch { /* 非结构化工具结果不生成操作卡 */ }
+            }
           } else if (event.type === 'error') reply.error = event.message;
           else if (event.type === 'done') ended = true;
         }
       }
     }
+    if (!ended) throw new Error('对话连接中断，未确认的操作已停用。');
     reply.streaming = false;
+    for (const proposal of reply.actions) updateAction(proposal.reference, {
+      status:reply.error ? 'interrupted' : 'pending',
+    });
     loadThreads(); // 标题与活跃时间可能已更新
   } catch (error) {
+    for (const proposal of reply.actions) updateAction(proposal.reference, { status:'interrupted' });
+    if (reply.actions.length && error.name === 'AbortError') reply.error = '已停止回答，未确认的操作已停用。';
     reply.streaming = false;
     if (error.name === 'AbortError') {
-      reply.error = reply.content ? '' : '已停止本次回答';
+      reply.error ||= reply.content ? '' : '已停止本次回答';
     } else {
       reply.error = error.message || '请求失败';
       ElMessage.error(reply.error);
@@ -382,23 +457,45 @@ onUnmounted(() => { disposed = true; clearTimeout(jobsTimer); stop(); });
 </script>
 
 <style scoped>
-.agent-model { padding:6px 10px; border-radius:20px; background:var(--el-fill-color-light); }
-.agent-report-entry { padding:18px 14px; border-top:1px solid var(--el-border-color-lighter); background:var(--el-fill-color-extra-light); }
-.agent-entry-label { font-size:12px; font-weight:600; color:var(--el-text-color-secondary); }
-.agent-report-entry p { font-size:12px; line-height:1.7; color:var(--el-text-color-secondary); margin:8px 0 14px; }
-.agent-report-button { width:100%; justify-content:flex-start; height:40px; border-color:var(--el-color-primary-light-7); color:var(--el-color-primary); }
-.agent-report-button :deep(>span) { display:flex; align-items:center; width:100%; gap:8px; }
-.agent-report-button :deep(>span>span:last-child) { margin-left:auto; }
-.agent-report-link { margin-top:12px; padding:0; background:none; border:0; color:var(--el-text-color-secondary); font:inherit; font-size:12px; cursor:pointer; }
-.agent-report-link:hover { color:var(--el-color-primary); }
+.agent-model { padding: 5px 9px; border-radius: 16px; background: var(--el-fill-color-light); }
+.agent-body { grid-template-columns: minmax(210px, 245px) minmax(0, 1fr); gap: 12px; }
+.agent-threads, .agent-chat { min-width: 0; min-height: 0; }
+.agent-thread-search { padding: 8px 12px 4px; }
+.agent-thread { flex-direction: row; align-items: center; gap: 4px; padding: 2px 4px; }
+.agent-thread-open { flex: 1; min-width: 0; display: grid; gap: 3px; padding: 7px 6px; border: 0; background: none; text-align: left; cursor: pointer; }
+.agent-thread-del { display: inline; visibility: hidden; border: 0; background: none; font-size: 12px; }
+.agent-thread:hover .agent-thread-del, .agent-thread:focus-within .agent-thread-del { visibility: visible; }
+.agent-chat-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.agent-chat-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.agent-chat-title .el-icon { color: var(--el-color-primary); }
+.agent-messages { padding-inline: clamp(12px, 3vw, 35px); min-height: 0; }
+.agent-msg-ai .agent-bubble { max-width: min(100%, 760px); }
+.agent-records { padding: 12px; border: 1px solid var(--el-border-color-light); border-radius: 8px; }
+.agent-records article { padding: 6px 0; border-top: 1px solid var(--el-border-color-lighter); }
+.agent-records article strong, .agent-records article .el-tag { margin-right: 8px; }
+.agent-action-list { width: min(100%, 760px); margin: 8px 0; padding: 10px; background: var(--el-color-primary-light-9); border-radius: 8px; }
 .report-workbench-head,.report-job { display:flex; align-items:center; gap:12px; }
 .report-workbench-head>div,.report-job>div { flex:1; min-width:0; }
 .report-workbench p { margin:8px 0; line-height:1.6; }
 .report-job { padding:18px 0; border-bottom:1px solid var(--el-border-color-lighter); flex-wrap:wrap; }
 .report-job>div { flex-basis:100%; }
 .report-job-error { color:var(--el-color-danger); overflow-wrap:anywhere; }
-.agent-welcome h3 { font-size:22px; font-weight:600; letter-spacing:-.02em; color:var(--ink-1); }
-.agent-welcome { max-width:560px; }
-.agent-suggest { margin-top:24px; }
-@media(max-width:760px) { .agent-threads { max-height:300px; } .agent-report-entry { padding:12px; } .agent-report-entry p { display:none; } .agent-report-button { margin-top:8px; } }
+.agent-welcome { width: min(100%, 720px); max-width: 720px; text-align: left; padding-block: 14px; }
+.agent-welcome h3 { font-size: clamp(19px, 2.5vw, 26px); font-weight: 600; color: var(--ink-1); }
+.agent-suggest { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.agent-suggest button { display: flex; gap: 10px; align-items: flex-start; padding: 10px; text-align: left; }
+.agent-suggest span { display: grid; gap: 3px; }
+.agent-suggest button .el-icon { flex: none; padding-top: 2px; color: var(--el-color-primary); }
+.agent-suggest small { color: var(--el-text-color-secondary); }
+.agent-suggest button:disabled { cursor: default; opacity: .6; }
+.agent-input-bar .tiny { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .agent-body { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .agent-threads { max-height: 220px; }
+  .agent-thread-del { visibility: visible; }
+  .agent-chat { min-height: 450px; }
+}
+@media (max-width: 560px) {
+  .agent-suggest { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

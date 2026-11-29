@@ -14,14 +14,45 @@
 from __future__ import annotations
 
 import json
+from functools import wraps
+from typing import Literal
 
 from sqlalchemy import func, select
 
+import iam_engine as iam
 import manual_engine as manual
 import report_engine as engine
-from db import Commodity, LibraryItem, Observation, Report, SessionFactory
+from db import Commodity, LibraryItem, Observation, Report, SessionFactory, User
 
 _CLIP = 2000          # 单个工具返回给模型的字符上限，防止大结果挤爆上下文
+LIBRARY_PERMISSIONS = {'cloud': '云盘', 'docs': '文档管理库', 'materials': '素材库'}
+REPORT_PERMISSIONS = {'研报中心', '审核中心'}
+TOOL_PERMISSIONS = {
+    'list_reports': REPORT_PERMISSIONS, 'get_report': REPORT_PERMISSIONS,
+    'search_indicators': {'数据中心'}, 'query_indicator': {'数据中心'},
+    'list_commodities': {'数据中心', '研报中心'},
+    'search_library': set(LIBRARY_PERMISSIONS.values()),
+    'save_chapter_draft': {'研报中心'}, 'generate_report_with_skill': {'研报中心'},
+    'list_report_skills': {'研报中心'}, 'load_report_skill': {'研报中心'},
+}
+ACTION_PERMISSIONS = {
+    'create_draft': {'研报中心'}, 'sync_source': {'数据中心'}, 'extract_viewpoints': {'研报中心'},
+    'insert_basket': {'研报中心'}, 'report_transition': REPORT_PERMISSIONS,
+}
+
+
+def current_account(session, user):
+    account = session.get(User, user['id'])
+    if not account or not account.enabled or account.status == 0 or account.role != user['role']:
+        return None
+    return account
+
+
+def has_access(session, account, required):
+    permissions = set(iam.menus_for(session, account))
+    return '*' in permissions or bool(permissions & required)
+
+
 _LIB_SNIPPET = 400    # 资料库摘要长度
 
 
@@ -170,7 +201,12 @@ def _search_library(user):
         if not kw:
             return _dump({'error': '请提供检索关键词'})
         with SessionFactory() as s:
-            rows = s.execute(select(LibraryItem).where(LibraryItem.deleted == 0, LibraryItem.body.isnot(None))
+            account = current_account(s, user)
+            if not account:
+                return _dump({'error': '账号权限已变化，请重新发起对话'})
+            areas = [area for area, permission in LIBRARY_PERMISSIONS.items() if has_access(s, account, {permission})]
+            rows = s.execute(select(LibraryItem).where(LibraryItem.deleted == 0, LibraryItem.body.isnot(None),
+                                                       LibraryItem.area.in_(areas))
                              .order_by(LibraryItem.id.desc())).scalars().all()
             out = []
             for item in rows:
@@ -257,6 +293,9 @@ def _generate_report_with_skill(user):
         import report_writer
         try:
             with SessionFactory() as s:
+                account = current_account(s, user)
+                if not account or not all(has_access(s, account, {menu}) for menu in ('研报中心', '数据中心')):
+                    return _dump({'error':'生成研报需要研报中心及数据中心权限'})
                 report=report_writer.writable(s,report_id,user)
                 ids=[x['id'] for x in json.loads(report.document)['sections'] if report_writer.can_generate(report,user,x)]
                 result=report_writer.enqueue_job(s,user,{'report_id':report.id,'version':report.version,'skill_ids':[skill_id],'section_ids':ids,'library_ids':[]})
@@ -265,9 +304,51 @@ def _generate_report_with_skill(user):
     return run
 
 
+def _prepare_system_action(user):
+    def run(action: Literal['create_draft', 'sync_source', 'extract_viewpoints', 'insert_basket', 'report_transition'],
+            title: str = '', commodity: str = '', category: str = '', author: str = '',
+            source: str = '', start_date: str = '', end_date: str = '',
+            method: Literal['rule', 'ai'] = 'rule', report_id: int = 0, section_id: str = '',
+            report_date: str = '', transition: Literal['', '提交', '通过', '退回', '发布'] = '') -> str:
+        """生成用户确认卡。该工具只准备操作参数，实际执行由用户点击确认触发。"""
+        if action in ('create_draft', 'sync_source', 'extract_viewpoints') and user['role'] not in ('admin', 'researcher'):
+            return json.dumps({'error': '当前账号无权执行此操作'}, ensure_ascii=False)
+        if action == 'report_transition' and not transition:
+            return json.dumps({'error': '请明确要进行的研报流程操作'}, ensure_ascii=False)
+        with SessionFactory() as s:
+            account = current_account(s, user)
+            if not account or not has_access(s, account, ACTION_PERMISSIONS[action]):
+                return _dump({'error': '当前账号无权执行此操作'})
+            if action == 'report_transition':
+                query = select(Report).where(Report.deleted == 0)
+                if report_id > 0:
+                    query = query.where(Report.id == report_id)
+                elif title.strip():
+                    query = query.where(Report.title == title.strip())
+                else:
+                    return _dump({'error': '请明确研报编号或完整标题'})
+                matches = [report for report in s.scalars(query) if manual.can_view(s, report, user)]
+                if len(matches) != 1:
+                    return _dump({'error': '请核对研报编号；仅可操作当前账号可见的研报'})
+                if transition not in (engine.eligibility(s, matches[0], user) or []):
+                    return _dump({'error': '当前账号或审批节点不允许此操作'})
+                report_id = matches[0].id
+        fields = {
+            'create_draft': {'title': title[:120], 'commodity': commodity[:100],
+                             'category': category[:100], 'author': author[:100], 'report_date': report_date[:10]},
+            'sync_source': {'source': source[:100]},
+            'extract_viewpoints': {'start_date': start_date[:10], 'end_date': end_date[:10], 'method': method},
+            'insert_basket': {'report_id': report_id, 'title': title[:120], 'section_id': section_id[:100]},
+            'report_transition': {'report_id': report_id, 'title': title[:120], 'transition': transition},
+        }
+        return json.dumps({'action': action, 'parameters': fields[action], 'status': 'awaiting_confirmation'}, ensure_ascii=False)
+    return run
+
+
 def _registry(user) -> list[tuple[str, str, object]]:
     """(工具名, 描述, 执行函数)。描述就是给模型看的说明书，要写清何时该用。"""
     return [
+        ('prepare_system_action', '用户明确要求实际操作时生成确认卡：create_draft 新建研报草稿、sync_source 立即同步已配置数据源、extract_viewpoints 按发布日期提取候选观点、insert_basket 把当前标签页的素材插入研报、report_transition 为指定研报准备提交、通过、退回或发布的确认卡（transition 必须填实际要求的动作）。仅传用户提供的参数；日期用 YYYY-MM-DD；缺少的字段留空由用户确认。', _prepare_system_action(user)),
         ('list_report_skills', '发现平台内置和自定义的研报写作 Skill', _list_report_skills(user)),
         ('load_report_skill', '按ID加载已启用的 SKILL.md 方法和版本', _load_report_skill(user)),
         ('generate_report_with_skill', '对已有本人草稿调用 Skill 生成候选任务，待用户在编辑器核对保存', _generate_report_with_skill(user)),
@@ -284,8 +365,21 @@ def _registry(user) -> list[tuple[str, str, object]]:
 def build_tools(user: dict):
     """按用户快照构建 LangChain 工具列表。user 是 {'id','name','role'} 标量字典。"""
     from langchain_core.tools import StructuredTool
+    def guarded(name, run):
+        @wraps(run)
+        def invoke(*args, **kwargs):
+            with SessionFactory() as s:
+                account = current_account(s, user)
+                if not account:
+                    return _dump({'error': '账号已停用或角色已变化，请重新发起对话'})
+                required = TOOL_PERMISSIONS.get(name)
+                if required and not has_access(s, account, required):
+                    return _dump({'error': '当前账号没有访问此功能的权限'})
+            return run(*args, **kwargs)
+        return invoke
+
     return [
-        StructuredTool.from_function(func=run, name=name, description=description)
+        StructuredTool.from_function(func=guarded(name, run), name=name, description=description)
         for name, description, run in _registry(user)
     ]
 

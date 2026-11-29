@@ -41,7 +41,7 @@ import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { Close, ArrowLeft, ArrowRight } from '@element-plus/icons-vue';
 import { pageTitle } from '../utils/menu';
-import { user } from '../store/session';
+import { session, user } from '../store/session';
 
 /* 页签栏：记录访问过的页面。工作台常驻不可关，其余可关闭；
    页签多了不会折叠换行，而是横向滚动（溢出时两端出现箭头，当前页签自动滚到可见）。 */
@@ -53,8 +53,10 @@ const trackRef = ref(null);
 const menu = reactive({ visible: false, x: 0, y: 0, tab: null });
 const overflow = reactive({ left: false, right: false });
 
-/* 页签名优先取菜单名（资料库下三个页面路由同名，靠菜单名区分） */
+/* 页签名优先取菜单名。 */
 function titleOf(path, meta) {
+  const menu = session.data?.menus?.flatMap(item => item.children || [item]).find(item => item.path === path);
+  if (menu?.label) return menu.label;
   const name = pageTitle(path);
   return name && name !== '研枢' ? name : (meta?.title || path);
 }
@@ -161,14 +163,16 @@ onMounted(() => {
     saved = [];
   }
   const seen = new Set();
-  tabs.value = (Array.isArray(saved) ? saved : []).filter(item => {
+  tabs.value = (Array.isArray(saved) ? saved : []).map(item =>
+    /^\/library\/(cloud|docs|materials)$/.test(item?.path || '') ? { ...item, path:'/library' } : item
+  ).filter(item => {
     if (!item?.path || seen.has(item.path)) return false;
     seen.add(item.path);
     const resolved = router.resolve(item.path);
     if (!resolved.matched.length || resolved.meta?.fullscreen) return false;
     if (resolved.meta?.admin && user.value.role !== 'admin') return false;
     return true;
-  }).map(item => ({ path: item.path, title: item.title || titleOf(item.path), closable: item.path !== '/' }));
+  }).map(item => ({ path: item.path, title: titleOf(item.path, router.resolve(item.path).meta), closable: item.path !== '/' }));
   sync();
   nextTick(scrollActive);
   document.addEventListener('click', hideMenu);

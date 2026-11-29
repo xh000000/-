@@ -243,7 +243,7 @@ def _run_task(task_id: str) -> None:
         task.started_at = _stamp()
         s.commit()
         account = s.get(db.User, task.user_id)
-        if not account or not account.enabled:
+        if not account or not account.enabled or account.status == 0:
             _mark(task_id, '失败', error='任务发起账号已不存在或停用')
             return
         user = {'id': account.id, 'name': account.name, 'role': account.role}

@@ -188,6 +188,66 @@ def resolve_data(s,source,indicator):
     if len({r['unit'] for r in rows})>1:raise ValueError('同一来源和指标存在不同单位，请先统一数据单位')
     return rows
 
+def validate_analysis(value):
+    """Validate an imported analysis snapshot before storing it with a report version."""
+    if not isinstance(value, dict):
+        raise ValueError('分析快照格式无效')
+
+    def items(rows, limit):
+        if not isinstance(rows, list) or len(rows) > limit:
+            raise ValueError('分析快照超出允许范围')
+        return rows
+
+    def number(v, lo=-math.inf, hi=math.inf):
+        if type(v) not in (int, float) or not lo <= v <= hi or not math.isfinite(v):
+            raise ValueError('分析快照包含无效数值')
+        return v
+
+    title = text(value.get('title'), 100)
+    summary = [text(row, 1500) for row in items(value.get('summary'), 15)]
+    if not title or not summary:
+        raise ValueError('分析快照需包含标题和计算说明')
+    columns = [text(cell, 80) for cell in items(value.get('columns', []), 102)]
+    rows = [[text(cell, 120) for cell in items(row, len(columns))]
+            for row in items(value.get('rows', []), 40)]
+    if any(len(row) != len(columns) for row in rows) or bool(columns) != bool(rows):
+        raise ValueError('分析表格列数不一致')
+    samples = []
+    sample_width = None
+    last_day = ''
+    for row in items(value.get('samples'), 5000):
+        row = items(row, 4)
+        if len(row) not in (2, 3, 4) or sample_width not in (None, len(row)):
+            raise ValueError('分析样本格式无效')
+        sample_width = len(row)
+        day = text(row[0], 10)
+        if datetime.date.fromisoformat(day).isoformat() != day or day <= last_day:
+            raise ValueError('分析样本日期应按顺序排列且不可重复')
+        samples.append([day, *map(number, row[1:])])
+        last_day = day
+    if not samples:
+        raise ValueError('分析快照至少需要一个有效样本')
+
+    plot = value.get('plot')
+    if plot is not None:
+        if not isinstance(plot, dict):
+            raise ValueError('分析图表格式无效')
+        points = []
+        for row in items(plot.get('points'), 600):
+            if len(items(row, 2)) != 2:
+                raise ValueError('分析图表坐标无效')
+            points.append([number(row[0], 39.99, 520.01), number(row[1], 11.99, 192.01)])
+        line = plot.get('line')
+        if line is not None:
+            if len(items(line, 2)) != 2:
+                raise ValueError('分析图表拟合线无效')
+            line = [number(v, 11.99, 192.01) for v in line]
+        plot = {'points': points, 'line': line, 'timeline': plot.get('timeline') is True,
+                'low': number(plot.get('low')), 'high': number(plot.get('high'))}
+    return {'title': title, 'summary': summary, 'samples': samples, 'columns': columns,
+            'rows': rows, 'plot': plot}
+
+
 def validate_document(s,doc,config,previous=None,refresh=False):
     if not isinstance(doc,dict):raise ValueError('文档结构无效')
     layout=doc.get('layout',config['layout'])
@@ -203,7 +263,7 @@ def validate_document(s,doc,config,previous=None,refresh=False):
             count+=1
             if count>150:raise ValueError('每篇报告最多150个组件')
             bid=text(block.get('id') or uid(),80);kind=block.get('type');span=int(block.get('span',12))
-            if not bid or bid in bids or kind not in ['text','chart','table','image'] or span not in [6,12]:raise ValueError('组件标识、类型或宽度无效')
+            if not bid or bid in bids or kind not in ['text','chart','table','image','analysis'] or span not in [6,12]:raise ValueError('组件标识、类型或宽度无效')
             bids.add(bid);item={'id':bid,'type':kind,'span':span,'title':text(block.get('title',''),100)}
             if layout=='free':
                 for key,default,lo,hi in [('x',30,0,700),('y',70+(count-1)*230,0,40000),('width',620,120,740),('height',210,80,1600)]:
@@ -214,6 +274,10 @@ def validate_document(s,doc,config,previous=None,refresh=False):
             if kind=='text':
                 if 'html' in block:item['html'],item['text']=richtext.clean(text(block['html'],100000))
                 else:item['text']=text(block.get('text',''),50000)
+            elif kind=='analysis':
+                prior=old.get(bid)
+                item['analysis']=(prior['analysis'] if prior and prior['type']=='analysis'
+                                  else validate_analysis(block.get('analysis')))
             elif kind=='image':
                 prior=old.get(bid);aid=int(block['asset_id'])
                 asset=s.get(LibraryItem,aid)
@@ -247,6 +311,7 @@ def plain(doc,config):
         for block in section['blocks']:
             if block['title']:parts.append(block['title'])
             if block['type']=='text':parts.append(block['text'])
+            elif block['type']=='analysis':parts.extend(block['analysis']['summary'])
             elif block['type']=='image':parts.append('图片素材：'+block['asset_name'])
             else:
                 parts.append('数据来源：'+block['source']+' / '+block['indicator'])
@@ -258,7 +323,7 @@ def structured_checks(r):
     if not r['document']:return []
     out=[]
     for index,x in enumerate(json.loads(r['document'])['sections'],1):
-        filled=any((b.get('text','').strip() if b['type']=='text' else b.get('asset_id') if b['type']=='image' else b.get('data')) for b in x['blocks'])
+        filled=any((b.get('text','').strip() if b['type']=='text' else b.get('asset_id') if b['type']=='image' else b.get('analysis', {}).get('samples') if b['type']=='analysis' else b.get('data')) for b in x['blocks'])
         if x['required'] and not filled:
             # 章节名称允许为空，提示里退回编号，避免出现「必填章节尚未填写：」后面没内容
             out.append({'level':'阻断','message':'必填章节尚未填写：'+(x.get('title') or x.get('label') or '第%d章'%index)})

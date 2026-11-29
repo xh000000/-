@@ -75,8 +75,8 @@ def _indicators_for(s, name: str) -> list[dict]:
     return out
 
 
-def _snippets_for(s, name: str) -> list[str]:
-    rows = s.execute(select(LibraryItem).where(LibraryItem.deleted == 0, LibraryItem.body.isnot(None))
+def _snippets_for(s, name: str, areas) -> list[str]:
+    rows = s.execute(select(LibraryItem).where(LibraryItem.deleted == 0, LibraryItem.body.isnot(None), LibraryItem.area.in_(areas))
                      .order_by(LibraryItem.id.desc()).limit(50)).scalars().all()
     out = []
     for item in rows:
@@ -87,7 +87,7 @@ def _snippets_for(s, name: str) -> list[str]:
     return out
 
 
-def _section_brief(s, section: dict) -> dict:
+def _section_brief(s, section: dict, areas) -> dict:
     names = []
     for cid in section.get('commodity_ids') or []:
         row = s.get(Commodity, int(cid))
@@ -100,7 +100,7 @@ def _section_brief(s, section: dict) -> dict:
             for ind in _indicators_for(s, name):
                 if all(x['indicator'] != ind['indicator'] for x in indicators):
                     indicators.append(ind)
-            snippets.extend(x for x in _snippets_for(s, name) if x not in snippets)
+            snippets.extend(x for x in _snippets_for(s, name, areas) if x not in snippets)
         indicators, snippets = indicators[:_MAX_INDICATORS * 2], snippets[:_MAX_SNIPPETS * 2]
     else:  # 无挂载品种的章节（如宏观）：给全局摘要
         names = []
@@ -137,7 +137,13 @@ def run(s, user: dict, category_id: int = 0) -> dict:
     """执行一次日报流水线；返回摘要 dict（也作为任务 result 存库）。"""
     import app as platform
     import manual_engine as manual
+    from agent.tools import LIBRARY_PERMISSIONS, current_account, has_access
 
+    account = current_account(s, user)
+    if (not account or user['role'] not in ('admin', 'researcher')
+            or not all(has_access(s, account, {menu}) for menu in ('研报中心', '数据中心'))):
+        raise ValueError('当前账号无权运行研报生成流水线')
+    areas = [area for area, permission in LIBRARY_PERMISSIONS.items() if has_access(s, account, {permission})]
     cfg_model = config.resolve(service_fallback(s))
     if not config.ready(cfg_model):
         raise ValueError('Agent 模型未配置：请设置 AGENT_API_KEY/AGENT_MODEL 或配置平台外部模型')
@@ -189,7 +195,7 @@ def run(s, user: dict, category_id: int = 0) -> dict:
     for index, section in enumerate(doc['sections']):
         if index:
             time.sleep(2)  # 章节间节流，避免上游接口限流
-        brief = _section_brief(s, section)
+        brief = _section_brief(s, section, areas)
         content, last_error = '', ''
         for attempt in range(3):  # 上游抖动重试：3 次，间隔递增
             try:

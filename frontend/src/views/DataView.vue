@@ -1,56 +1,60 @@
 <template>
   <div class="data-entry-page">
-    <PageContainer title="数据录入">
+    <PageContainer title="数据源管理">
       <template #actions>
-        <el-button v-if="canConfig" type="primary" @click="openSource(null)">新增数据源</el-button>
-        <el-button @click="openCsv">导入 CSV</el-button>
+        <el-button v-if="canSync" type="primary" @click="openCsv">导入 CSV</el-button>
         <el-button @click="openSyncRecords">同步记录</el-button>
+        <el-button v-if="canConfig" @click="openSource(null)">新增数据源</el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
 
     <div class="entry-section-head">
-      <h3>数据源管理</h3>
-      <span class="hint entry-meta">{{ sources.filter(item => item.enabled).length }}/{{ sources.length }} 启用 · {{ configs.length }} 项同步配置 · 累计 {{ totalRows.toLocaleString() }} 数据点</span>
+      <h3>数据源</h3>
+      <span class="hint entry-meta">{{ sources.filter(item => item.enabled).length }}/{{ sources.length }} 启用 · {{ configs.length }} 项同步配置 · {{ totalRows.toLocaleString() }} 个数据点</span>
     </div>
-    <div class="card-grid src-grid">
-      <div v-for="source in sources" :key="source.key" class="panel src-card" :class="{ 'source-clickable': canConfig }" @click="canConfig && openSourceSettings(source)">
-        <button v-if="canConfig" class="source-config-link" type="button" @click.stop="openSourceSettings(source)" :aria-label="`配置${source.name}`">配置</button>
-        <div class="src-head">
-          <div>
-            <div class="source-identity"><span class="source-avatar">{{ source.name?.slice(0, 1) }}</span><h3>{{ source.name }}</h3></div>
-            <p class="caption">{{ source.product || '—' }}</p>
-          </div>
-          <div class="row" style="gap: 6px">
-            <el-tag v-if="!source.enabled" size="small" type="info" effect="plain" disable-transitions>已停用</el-tag>
-            <el-tag :type="sourceStatus(source).type" size="small" disable-transitions>
-              {{ sourceStatus(source).label }}
-            </el-tag>
-          </div>
-        </div>
-        <div v-if="healthOf(source)" class="src-health" :class="'health-' + healthOf(source).level">
-          <span class="health-dot" :class="'dot-' + healthOf(source).level" />
-          <span>成功率 <b>{{ healthOf(source).success_rate === null ? '—' : healthOf(source).success_rate + '%' }}</b></span>
-          <span>{{ healthOf(source).jobs_30d ? `近30天 ${healthOf(source).jobs_30d} 次` : '近期无作业' }}</span>
-          <span v-if="healthOf(source).bad_configs > 0" class="stale-warn">异常配置 {{ healthOf(source).bad_configs }}</span>
-        </div>
-        <div class="src-facts">
-          <span>数据点 <b>{{ source.rows }}</b></span>
-          <span>指标 <b>{{ source.indicators }}</b></span>
-          <span>最新 <b>{{ source.latest || '—' }}</b></span>
-          <span v-if="source.stale_days !== null && source.stale_days !== undefined" class="stale-tag" :class="{ 'stale-warn': source.stale_days > 3 }">
-            滞后 {{ source.stale_days }} 天
-          </span>
-        </div>
-        <p class="caption src-channel">{{ source.channel || '未填写取数通道说明' }}</p>
-        <div class="source-actions">
-          <el-button size="small" :disabled="!canSync || !source.enabled || syncingSource === source.key" :loading="syncingSource === source.key" @click.stop="openSync(source)">
-            {{ sourceHasConfig(source) ? '同步数据' : '登记同步' }}
-          </el-button>
-          </div><div class="source-last-sync">上次同步 <span>{{ localTime(source.last_sync) }}</span>
-        </div>
-      </div>
+    <div class="source-filters">
+      <el-input v-model="sourceKeyword" clearable placeholder="搜索数据源或取数通道" aria-label="搜索数据源" />
+      <el-select v-model="sourceFilter" aria-label="筛选数据源状态">
+        <el-option v-for="[value, label] in sourceFilters" :key="value" :value="value" :label="label" />
+      </el-select>
+      <el-button @click="sourceKeyword = ''; sourceFilter = 'all'">重置</el-button>
+      <span class="caption">显示 {{ visibleSources.length }} / {{ sources.length }} 个来源</span>
     </div>
-
+    <el-table :data="visibleSources" row-key="key" size="small" v-loading="loading" empty-text="没有匹配的数据源">
+      <el-table-column label="数据源 / 通道" min-width="200">
+        <template #default="{row}">
+          <strong>{{ row.name }}</strong>
+          <p class="caption source-detail">{{ [row.product, row.channel].filter(Boolean).join(' · ') || '未填写取数通道' }}</p>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" min-width="115">
+        <template #default="{row}">
+          <el-tag :type="sourceStatus(row).type" size="small" disable-transitions>{{ sourceStatus(row).label }}</el-tag>
+          <p v-if="healthOf(row)?.jobs_30d || healthOf(row)?.bad_configs" class="caption source-detail">
+            <span v-if="healthOf(row).jobs_30d">近30天 {{ healthOf(row).jobs_30d }} 次 · 成功率 {{ healthOf(row).success_rate ?? '—' }}{{ healthOf(row).success_rate != null ? '%' : '' }}</span>
+            <span v-if="healthOf(row).bad_configs"> · 异常配置 {{ healthOf(row).bad_configs }} 项</span>
+          </p>
+        </template>
+      </el-table-column>
+      <el-table-column label="入库数据" min-width="130">
+        <template #default="{row}">{{ row.indicators || 0 }} 个指标 · {{ (row.rows || 0).toLocaleString() }} 点</template>
+      </el-table-column>
+      <el-table-column label="最新数据 / 上次同步" min-width="190">
+        <template #default="{row}">
+          <span>{{ row.latest || '暂无数据' }}</span>
+          <span v-if="row.stale_days > 3" class="stale-warn"> · 滞后 {{ row.stale_days }} 天</span>
+          <p v-if="row.last_sync" class="caption source-detail">{{ localTime(row.last_sync) }}</p>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" min-width="235">
+        <template #default="{row}">
+          <el-button link type="primary" :disabled="!canSync || !row.enabled || syncingSource === row.key"
+            :loading="syncingSource === row.key" @click="openSync(row)">{{ sourceHasConfig(row) ? '同步数据' : '登记同步' }}</el-button>
+          <el-button link :disabled="!row.rows" @click="router.push({ name: 'indicators', query: { source: row.key } })">查指标</el-button>
+          <el-button v-if="canConfig" link @click="openSourceSettings(row)">配置</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
 
     <el-dialog v-model="syncRecordsVisible" title="同步记录" width="1200px" top="6vh" class="sync-records-dialog">
       <div class="panel-header">
@@ -518,6 +522,22 @@ function sourceStatus(source) {
   if (related.some(item => item.last_status === '失败')) return { label: '同步失败', type: 'danger' };
   return { label: source.rows ? '已同步' : '待同步', type: source.rows ? 'success' : 'info' };
 }
+const sourceKeyword = ref('');
+const sourceFilter = ref('all');
+const sourceFilters = [['all', '全部状态'], ['enabled', '已启用'], ['failed', '同步失败'], ['empty', '暂无数据'], ['disabled', '已停用']];
+const visibleSources = computed(() => {
+  const query = sourceKeyword.value.trim().toLowerCase();
+  return sources.value.filter(item => {
+    if (query && ![item.name, item.key, item.product, item.channel].some(value => String(value || '').toLowerCase().includes(query))) return false;
+    switch (sourceFilter.value) {
+      case 'enabled': return !!item.enabled;
+      case 'disabled': return !item.enabled;
+      case 'empty': return !item.rows;
+      case 'failed': return sourceStatus(item).label === '同步失败';
+      default: return true;
+    }
+  });
+});
 const healthByKey = computed(() => Object.fromEntries(health.value.map(item => [item.key, item])));
 function healthOf(source) {
   return healthByKey.value[source.key];
@@ -1077,73 +1097,20 @@ onMounted(load);
 .entry-section-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .entry-section-head h3 { margin: 0; font-size: 13.5px; }
 .entry-meta { white-space: nowrap; }
-.src-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
-.src-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; transition: border-color .15s; }
-.source-clickable { cursor: pointer; }
-.source-config-link {
-  align-self: flex-end; margin-bottom: 10px;
-  border: 0; background: none; padding: 0;
-  color: var(--ink-3); cursor: pointer; font: inherit; font-size: 12px;
-}
-.source-config-link:hover { color: var(--accent); }
-.source-clickable:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-.src-card:hover { border-color: var(--accent-line); }
-.source-identity { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; }
-/* 来源标识统一成同一块灰底方块：六个不同底色会跟状态色抢注意力 */
-.source-avatar {
-  display: grid; place-items: center;
-  width: 26px; height: 26px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: #f4f7f8;
-  color: var(--ink-1);
-  font-size: 13px; font-weight: 600;
-}
-.src-health {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
-  margin: 10px 0 2px; padding: 0 0 0 9px;
-  border-left: 2px solid var(--line);
-  color: var(--ink-2); font-size: 12px;
-}
-.src-health b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
-.src-health.health-红 { border-left-color: var(--up); }
-.src-health.health-黄 { border-left-color: var(--warn); }
-.src-health.health-绿 { border-left-color: var(--down); }
-.src-facts {
-  display: grid; grid-template-columns: 1fr 1fr;
-  padding: 12px 0; margin: 12px 0;
-  border-top: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2);
-  font-size: 12px; color: var(--ink-3);
-}
-.src-facts b { display: block; margin-top: 1px; font-size: 15px; font-weight: 600; color: var(--ink-1); }
-.src-facts span:last-child { grid-column: 1 / -1; }
-.source-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.source-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.source-last-sync { display: flex; justify-content: space-between; gap: 8px; margin-top: 14px; color: var(--ink-3); font-size: 11.5px; }
-.src-add { flex-direction: column; min-height: 220px; border-radius: var(--radius); background: var(--surface); border-style: dashed; gap: 10px; }
-.src-add > span {
-  display: grid; place-items: center;
-  width: 34px; height: 34px; border-radius: var(--radius);
-  background: var(--accent-soft); color: var(--accent);
-  font-size: 22px; line-height: 1;
-}
-.src-add b { font-size: 13px; font-weight: 500; }
-.src-add small { color: var(--ink-3); }
+.source-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.source-filters .el-input { width: min(100%, 260px); }
+.source-filters .el-select { width: 132px; }
+.source-filters .el-button { margin-left: 0; }
+.source-detail { margin: 3px 0 0; line-height: 1.4; }
 .data-entry-page > .panel { padding: 18px 20px; border-radius: var(--radius); border: 1px solid var(--line); margin-bottom: 16px; }
 .job-filter { padding: 10px 12px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; }
 :deep(.el-table .el-table__cell) { padding-top: 9px; padding-bottom: 9px; }
 :deep(.page-head) { align-items: flex-start; gap: 20px; margin-bottom: 16px; }
 :deep(.page-head > .row) { flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 1100px) { :deep(.page-head) { flex-wrap: wrap; } }
-@media (max-width: 600px) { .src-grid { grid-template-columns: minmax(0, 1fr); } .data-entry-page > .panel { padding: 14px; } :deep(.el-dialog) { max-width: calc(100vw - 24px); } .entry-meta { display: none; } }
+@media (max-width: 600px) { .data-entry-page > .panel { padding: 14px; } :deep(.el-dialog) { max-width: calc(100vw - 24px); } .entry-meta { display: none; } }
 
 /* 内联巡检状态点 */
-.health-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-.health-dot.dot-绿 { background: var(--down); }
-.health-dot.dot-黄 { background: var(--warn); }
-.health-dot.dot-红 { background: var(--up); }
 .stale-warn { color: var(--warn) !important; }
-.stale-tag { color: var(--ink-3); font-size: 12px; }
-.stale-tag.stale-warn { font-weight: 600; }
 .troubleshoot-list { margin: 6px 0 0 18px; padding: 0; color: var(--ink-2); font-size: 13px; line-height: 1.9; }
 </style>

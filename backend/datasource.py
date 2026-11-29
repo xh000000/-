@@ -921,13 +921,21 @@ def health(session) -> list[dict]:
     return result
 
 
-def catalog(session, source: str = '', keyword: str = '') -> list[dict]:
+def catalog(session, source: str = '', keyword: str = '', commodity: str = '') -> list[dict]:
     """指标目录：把观测行按「来源 + 指标 + 单位」归拢成一行，供指标查询页使用。
 
     带上起止日期、首末值、区间涨跌，让人不点进去也能判断这条序列是否可用。
     """
     stmt = select(Observation.source, Observation.indicator, Observation.unit,
                   Observation.date, Observation.value)
+    if commodity:
+        from report_writer import commodity_matcher
+        match = commodity_matcher(session.execute(select(Commodity).where(Commodity.enabled == 1)).scalars())
+        stmt = stmt.add_columns(DimIndicator.commodity).outerjoin(
+            DimIndicator, Observation.indicator_id == DimIndicator.id)
+        stmt = stmt.where(or_(DimIndicator.commodity == commodity, DimIndicator.commodity.is_(None),
+                              DimIndicator.commodity == ''))
+    matched_labels = {}
     if source:
         # 库里 source 存的是来源中文名；入参可能是 key，也可能直接是中文名，两种都认
         names = source_names(session)
@@ -936,7 +944,16 @@ def catalog(session, source: str = '', keyword: str = '') -> list[dict]:
     if keyword:
         stmt = stmt.where(Observation.indicator.contains(keyword))
     buckets: dict[tuple, dict] = {}
-    for row in session.execute(stmt.order_by(Observation.date)):
+    for row in session.execute(stmt.order_by(Observation.date, Observation.id)):
+        if commodity:
+            if row.commodity:
+                if row.commodity != commodity:
+                    continue
+            else:
+                if row.indicator not in matched_labels:
+                    matched_labels[row.indicator] = match(row.indicator)
+                if commodity not in matched_labels[row.indicator]:
+                    continue
         key = (row.source or '', row.indicator or '', row.unit or '')
         item = buckets.get(key)
         if item is None:
@@ -945,12 +962,18 @@ def catalog(session, source: str = '', keyword: str = '') -> list[dict]:
                 'points': 1, 'first_date': row.date, 'last_date': row.date,
                 'first_value': row.value, 'last_value': row.value,
                 'min_value': row.value, 'max_value': row.value,
+                'previous_value': None, 'previous_date': None,
+                '_last_valid_value': row.value, '_last_valid_date': row.date if row.value is not None else None,
             }
             continue
         item['points'] += 1
         item['last_date'] = row.date
         item['last_value'] = row.value
+        item['previous_value'] = item['_last_valid_value']
+        item['previous_date'] = item['_last_valid_date']
         if row.value is not None:
+            item['_last_valid_value'] = row.value
+            item['_last_valid_date'] = row.date
             item['min_value'] = row.value if item['min_value'] is None else min(item['min_value'], row.value)
             item['max_value'] = row.value if item['max_value'] is None else max(item['max_value'], row.value)
     result = []
@@ -959,6 +982,12 @@ def catalog(session, source: str = '', keyword: str = '') -> list[dict]:
         item['change'] = round(last - first, 6) if None not in (first, last) else None
         item['change_pct'] = (round((last - first) / first * 100, 2)
                               if first not in (None, 0) and last is not None else None)
+        previous = item['previous_value']
+        item['last_change'] = round(last - previous, 6) if None not in (last, previous) else None
+        item['last_change_pct'] = (round((last - previous) / previous * 100, 4)
+                                   if previous not in (None, 0) and last is not None else None)
+        item.pop('_last_valid_value')
+        item.pop('_last_valid_date')
         item['metric'] = metric_of(item['indicator'])
         item['stale_days'] = stale_days(item['last_date'])
         item['stale'] = is_stale(item['last_date'])

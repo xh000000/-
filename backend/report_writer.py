@@ -7,10 +7,11 @@ import json
 import math
 import hashlib
 import re
+import statistics
 import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select, update, or_
-from db import AgentTask, Commodity, LibraryItem, Report, SessionFactory
+from db import AgentTask, Commodity, DimIndicator, LibraryItem, Observation, Report, SessionFactory
 import manual_engine as manual
 import report_engine as engine
 import report_skill_engine as skills
@@ -38,30 +39,114 @@ def writable(s, rid, user):
     return report
 
 
-def collect(s, report, section, library_ids, user):
-    """Read-only, deterministic evidence tools; never silently substitute another commodity."""
-    from db import Observation
-    words=[]
-    for cid in section.get('commodity_ids') or []:
-        c=s.get(Commodity,int(cid))
-        if c and c.enabled: words.append(c.name)
-    if not words and report.commodity and report.commodity!='综合': words=[report.commodity]
-    date=(manual.meta(report).get('report_date') or viewpoint._today())[:10]
-    rows=s.execute(select(Observation).where(Observation.date<=date+'T23:59:59')
-                   .order_by(Observation.date.desc(),Observation.id.desc()).limit(3000)).scalars()
-    evidence=[]; per_series={}; warnings=[]
-    for row in rows:
+def commodity_matcher(commodities):
+    """Match unclassified historical series against the platform commodity catalog."""
+    names, codes = {}, {}
+    for commodity in commodities:
         try:
-            datetime.date.fromisoformat(str(row.date)[:10])
-            if not math.isfinite(float(row.value)):continue
-        except (ValueError,TypeError):continue
-        if words and not any(w in (row.indicator or '') for w in words): continue
-        pair=(row.source,row.indicator,row.unit or '')
-        if per_series.get(pair,0)>=8: continue
-        per_series[pair]=per_series.get(pair,0)+1
-        evidence.append({'id':'D'+str(len(evidence)+1),'source':row.source,'indicator':row.indicator,
-                         'date':row.date,'value':row.value,'unit':row.unit or ''})
-        if len(evidence)>=64: break
+            aliases = json.loads(commodity.aliases or '[]')
+        except (ValueError, TypeError):
+            aliases = []
+        for token in [commodity.name, *(aliases if isinstance(aliases, list) else [])]:
+            if isinstance(token, str) and token.strip():
+                names.setdefault(token.strip().upper(), set()).add(commodity.name)
+        for code in re.split(r'[/,，、\s]+', commodity.code or ''):
+            if code:
+                codes.setdefault(code.upper(), set()).add(commodity.name)
+    for name in list(names):
+        if name.isascii():
+            codes.setdefault(name, set()).update(names.pop(name))
+
+    def match(indicator):
+        label = (indicator or '').upper()
+        found = set()
+        # Longer names win at overlapping positions (e.g. 沪铜 before 铜).
+        for token in sorted(names, key=len, reverse=True):
+            if token in label:
+                if len(names[token]) == 1:
+                    found.update(names[token])
+                label = label.replace(token, ' ')
+        for code in re.findall(r'(?<![A-Z0-9])([A-Z]+)[0-9]*(?![A-Z0-9])', label):
+            candidates = codes.get(code, ())
+            if len(candidates) == 1:
+                found.update(candidates)
+        return found if len(found) == 1 else set()
+
+    return match
+
+
+def collect(s, report, section, library_ids, user):
+    """Prefer the existing indicator master-data binding over legacy label matching."""
+    catalog = list(s.execute(select(Commodity).where(Commodity.enabled == 1)).scalars())
+    by_id = {item.id: item for item in catalog}
+    by_name = {item.name: item for item in catalog}
+    ids = section.get('commodity_ids') or []
+    words = [by_id[int(cid)].name for cid in ids if int(cid) in by_id]
+    if not ids and report.commodity and report.commodity != '综合':
+        words = [report.commodity]
+    targets = set(words)
+    fallback_match = commodity_matcher(catalog)
+    date = ((manual.meta(report) or {}).get('report_date') or viewpoint._today())[:10]
+    as_of = datetime.date.fromisoformat(date)
+    rows = s.execute(
+        select(Observation, DimIndicator.commodity)
+        .outerjoin(DimIndicator, Observation.indicator_id == DimIndicator.id)
+        .where(Observation.date <= date + 'T23:59:59')
+        .order_by(Observation.date.desc(), Observation.id.desc())
+        .execution_options(yield_per=500)
+    )
+    evidence, per_series, warnings, matched_labels = [], {}, [], {}
+    for row, binding in rows:
+        try:
+            day = datetime.date.fromisoformat(str(row.date)[:10])
+            if not math.isfinite(float(row.value)):
+                continue
+        except (ValueError, TypeError):
+            continue
+        if binding:
+            matched, method = {binding}, '指标绑定'
+        else:
+            if row.indicator not in matched_labels:
+                matched_labels[row.indicator] = fallback_match(row.indicator)
+            matched, method = matched_labels[row.indicator], '名称、别名或代码匹配'
+            if not matched and report.commodity in targets and report.commodity not in by_name:
+                if report.commodity in (row.indicator or ''):
+                    matched = {report.commodity}
+        if (ids or targets) and not matched.intersection(targets):
+            continue
+        commodity = next(iter(matched), '')
+        pair = (row.source, row.indicator, row.unit or '')
+        series = per_series.setdefault(pair, [])
+        if len(series) >= 8:
+            continue
+        point = {'source': row.source, 'indicator': row.indicator, 'date': row.date,
+                 'value': row.value, 'unit': row.unit or '', 'commodity': commodity,
+                 'commodity_code': (by_name[commodity].code or '') if commodity in by_name else '',
+                 'match_method': method if commodity else ''}
+        series.append(day)
+        evidence.append(point)
+        if len(evidence) >= 64:
+            break
+    series_info = []
+    for (source, indicator, unit), dates in per_series.items():
+        days = sorted(set(dates))
+        gaps = [(end - start).days for start, end in zip(days, days[1:])]
+        interval = statistics.median(gaps) if len(gaps) >= 2 else None
+        age = (as_of - days[-1]).days
+        stale = age > max(3, interval * 2) if interval is not None else age > 7
+        series_info.append({'source': source, 'indicator': indicator, 'unit': unit,
+                            'latest': days[-1].isoformat(), 'age_days': age,
+                            'interval_days': interval, 'stale': stale})
+    for number, point in enumerate(evidence, 1):
+        point['id'] = 'D' + str(number)
+    coverage = [{'name': name, 'code': (by_name[name].code or '') if name in by_name else '',
+                 'points': sum(point['commodity'] == name for point in evidence)} for name in words]
+    if len(evidence) >= 64:
+        warnings.append('本章证据包最多收录64条指标，未收录的品种请在指标管理中核对')
+    if ids and not words:
+        warnings.append('本章关联品种已停用或不可用，请检查章节配置')
+    if any(item['stale'] for item in series_info):
+        warnings.append('部分指标超过时效阈值，请展开核对最新日期')
     snippets=[]
     if library_ids:
         for item in s.execute(select(LibraryItem).where(LibraryItem.id.in_(library_ids),LibraryItem.deleted==0)).scalars():
@@ -80,10 +165,8 @@ def collect(s, report, section, library_ids, user):
     if any(len({(v,u) for _,v,u in x})>1 for x in values.values()):warnings.append('同日同名指标存在不同来源数值，请核对口径，不可直接混用')
     if not evidence: warnings.append('没有匹配本章品种的指标数据')
     if not evidence and not snippets: warnings.append('本章资料不足，只生成待补充说明')
-    dates=[str(x['date'])[:10] for x in evidence if re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(x['date'])[:10])]
-    if dates and (datetime.date.fromisoformat(date)-datetime.date.fromisoformat(max(dates))).days>7:
-        warnings.append('最新指标距离研报日期已超过7天，请核实数据时效')
-    return {'words':words,'data':evidence,'materials':snippets,'warnings':warnings,'as_of':date}
+    return {'words':words,'data':evidence,'materials':snippets,'warnings':warnings,'as_of':date,
+            'coverage':coverage,'series':series_info}
 
 
 @router.get('/skills')
@@ -177,7 +260,7 @@ def chat_candidate(s,user,r,section,content):
     return {'ok':True,'task_id':task.id,'report_id':r.id,'section_id':section['id'],'note':'候选已保存，请到研报编辑器本章工具栏的「AI 生成」中核对采用；尚未写入正文或送审'}
 
 
-def prepare(s,user,data):
+def prepare(s,user,data, *, for_preview=False):
     import app
     report=writable(s,data.get('report_id'),user)
     if int(data.get('version',0))!=report.version: raise app.ApiError(409,'研报已更新，请刷新后生成')
@@ -197,19 +280,25 @@ def prepare(s,user,data):
     for section in sections:
         evidence=collect(s,report,section,library_ids,user)
         plans.append({'section':section,'evidence':evidence})
-    if not any(x['evidence']['data'] or x['evidence']['materials'] for x in plans): raise ValueError('所选章节没有可用研究依据，请先同步匹配品种的指标，或选择资料库文档')
+    has_evidence = any(x['evidence']['data'] or x['evidence']['materials'] for x in plans)
+    if not for_preview and not has_evidence: raise ValueError('所选章节没有可用研究依据，请先同步匹配品种的指标，或选择资料库文档')
     model={'provider':app._ai_provider(s),'model':app._ai_model(s),'base_url':app._ai_base(s)}
-    if model['provider']=='codebuddy-cli': raise ValueError('Skill 写作使用只读证据工具，目前需要启用 OpenAI 兼容 API 模型；不通过 CLI 执行 Skill')
-    if not app._ai_key(s) or (model['provider']!='codebuddy-cli' and not model['model']): raise ValueError('请先在系统设置 → 外部模型中配置并启用模型')
+    model_error = ''
+    if model['provider'] == 'codebuddy-cli':
+        model_error = 'Skill 写作需要启用 OpenAI 兼容 API 模型'
+    elif not app._ai_key(s) or not model['model']:
+        model_error = '请先在系统设置 → 外部模型中配置并启用模型'
+    if model_error and not for_preview:
+        raise ValueError(model_error)
     return {'report_id':report.id,'version':report.version,'title':report.title,'config':json.loads(report.config_snapshot),
-            'skills':chosen,'plans':plans,'library_ids':library_ids,'model':model,'shared':shared(report)}
+            'skills':chosen,'plans':plans,'library_ids':library_ids,'model':model,'shared':shared(report),'model_error':model_error,'has_evidence':has_evidence}
 
 
 @router.post('/preview')
 async def preview(request:Request, session=Depends(viewpoint.get_session)):
     import app
-    user=auth(request,session); plan=prepare(session,user,await app.payload(request))
-    return {'model':plan['model'],'skills':[{'id':x['id'],'name':x['name'],'version':x['version']} for x in plan['skills']],
+    user=auth(request,session); plan=prepare(session,user,await app.payload(request),for_preview=True)
+    return {'model':plan['model'],'model_error':plan['model_error'],'has_evidence':plan['has_evidence'],'skills':[{'id':x['id'],'name':x['name'],'version':x['version']} for x in plan['skills']],
             'sections':[{'id':x['section']['id'],'title':x['section']['title'],'evidence':x['evidence']} for x in plan['plans']]}
 
 

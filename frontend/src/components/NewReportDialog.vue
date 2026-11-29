@@ -163,9 +163,9 @@ import { api } from '../api';
 import { authors, categories, categoryTree, commodities, members, refresh, reports, user } from '../store/session';
 import { today, ROLE_NAMES } from '../utils/format';
 
-const props = defineProps({ aiMode: {type:Boolean,default:false} });
+const props = defineProps({ aiMode: {type:Boolean,default:false}, prefill:Object });
 const visible = defineModel({ type: Boolean, default: false });
-const emit = defineEmits(['created']);
+const emit = defineEmits(['created', 'saved', 'save-start', 'save-error']);
 
 const formRef = ref(null);
 const saving = ref(false);
@@ -295,7 +295,19 @@ function onOpen() {
   form.public = true;
   form.report_date = today();
   form.category_id = leafCategories.value[0]?.id ?? null;
-  syncCategory();
+  if (props.prefill) {
+    const hint = props.prefill;
+    const eligible = leafCategories.value.filter(item => !hint.commodity || item.config?.commodities?.includes(hint.commodity));
+    const match = eligible.find(item => hint.category && [item.name, item.config?.kind].includes(hint.category));
+    form.category_id = (match || (!hint.category && eligible[0]))?.id ?? null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(hint.report_date || '')) form.report_date = hint.report_date;
+    form.public = false;
+    syncCategory();
+    if (hint.commodity) form.commodity = commodityOptions.value.some(item => item.name === hint.commodity) ? hint.commodity : '';
+    if (hint.author) form.byline_id = bylineOptions.value.find(item => item.name === hint.author)?.id ?? null;
+    syncTitle();
+    if (hint.title) form.title = hint.title;
+  } else syncCategory();
 }
 
 function onModeChange() {
@@ -343,6 +355,8 @@ async function submit() {
   if (form.mode === 'inherit' && !inheritOptions.value.some(item => item.id === form.inherit_id)) return ElMessage.warning('该分类暂无可继承的已发布报告');
   if(form.collaboration === 'shared' && chapterRows.value.some(row=>!assignments[row.key]?.length))return ElMessage.warning('请为每个章节选择至少一位编辑人');
   saving.value = true;
+  emit('save-start');
+  let createdId;
   try {
     const result = await api('reports', {
       manual: true,
@@ -359,12 +373,21 @@ async function submit() {
       inherit_id: form.mode === 'inherit' ? form.inherit_id : null,
       ...(form.collaboration === 'shared' ? {section_assignments:chapterRows.value.map(row=>({section_id:row.key,editors:assignments[row.key]}))} : {}),
     });
+    if (!Number.isInteger(result.id) || result.id <= 0) throw new Error('创建接口未返回有效研报编号');
+    createdId = result.id;
+    emit('saved', createdId);
     await refresh();
     visible.value = false;
     ElMessage.success('报告已创建');
     emit('created', result.id, {writingMode: writingMode.value, collaboration: form.collaboration,...(form.collaboration === 'shared' ? {assignmentsReady:true} : {})});
   } catch (error) {
-    ElMessage.error(error.message || '创建失败');
+    if (createdId) {
+      visible.value = false;
+      ElMessage.warning('草稿已创建，列表刷新失败。');
+    } else {
+      emit('save-error', error);
+      ElMessage.error(error.message || '创建失败');
+    }
   } finally {
     saving.value = false;
   }

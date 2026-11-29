@@ -82,18 +82,22 @@ def init() -> None:
     with SessionFactory() as session:
         # 菜单目录是独立表，即使其余结构没变也要保证默认目录已写入（旧库升级时靠这里建表 + 写入）
         database.create_schema()
+        database.add_columns(session, 'research_calendar_events', {'exchange': "VARCHAR(8) DEFAULT ''"})
         menu_catalog.ensure(session, stamp())
         live.ensure(session)
         session.commit()
         # 结构没变就直接返回。远程库（Neon / 云数据库）上整套补列检查有几十次
         # 网络往返，十几秒起步；而绝大多数启动结构根本没变过。
         if database.schema_current(session):
+            manual.add_offset_paper_commodity(session)
+            session.commit()
             return
         database.create_schema()
         # 先把列清单一次性抓回来，后面 13 处 add_columns 都命中缓存，不再逐表往返
         database.prefetch_columns(session)
         engine.migrate(session)
         manual.migrate(session)
+        manual.add_offset_paper_commodity(session)
         library.migrate(session)
         iam.migrate(session)
         datasource.ensure_sources(session)
@@ -1177,7 +1181,8 @@ def get_data_indicators(request: Request, session: Session = Depends(get_db)):
     if source and not datasource.source_key(session, source):
         raise ApiError(400, '数据来源不存在')
     keyword = str(request.query_params.get('q') or '').strip()
-    items = datasource.catalog(session, source, keyword)
+    commodity = str(request.query_params.get('commodity') or '').strip()
+    items = datasource.catalog(session, source, keyword, commodity)
     return _json({
         'indicators': items, 'total': len(items),
         'points': sum(item['points'] for item in items),
@@ -1327,6 +1332,14 @@ def dispatch(context: dict, path: str, data: dict):
         s.execute(update(Report).where(Report.id == int(data['id']))
                   .values(version=Report.version).execution_options(synchronize_session=False))
         s.expire_all()
+        if path == '/api/transition' and 'expected_version' in data:
+            report = s.get(Report, int(data['id']))
+            if not report or not manual.can_view(s, report, user):
+                return {'error': '无权访问此报告'}, 403
+            if (data['expected_version'] != report.version
+                    or data.get('expected_status') != report.status
+                    or data.get('expected_workflow') != report.workflow_state):
+                return {'error': '研报版本或流程状态已变化，请重新核对后再操作'}, 409
     elif path == '/api/reports' and data.get('category_id'):
         # Number allocation and initial snapshots must also see preceding creates.
         s.execute(update(database.Category).where(database.Category.id == int(data['category_id']))
@@ -1937,3 +1950,18 @@ app.include_router(viewpoint_tracking.router)
 
 import report_writer
 app.include_router(report_writer.router)
+
+import research_calendar
+app.include_router(research_calendar.router)
+
+import research_templates
+app.include_router(research_templates.router)
+
+import supply_balance
+app.include_router(supply_balance.router)
+
+import plant_maintenance
+app.include_router(plant_maintenance.router)
+
+import member_positions
+app.include_router(member_positions.router)

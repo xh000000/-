@@ -244,12 +244,47 @@ def _table(block):
     return '<table class="data">%s%s</table>' % (head, body)
 
 
+def _analysis(block):
+    snapshot = block.get('analysis') or {}
+    html = ['<p class="caption">%s</p>' % escape(line) for line in snapshot.get('summary', [])]
+    plot = snapshot.get('plot') or {}
+    points = plot.get('points') or []
+    if points:
+        svg = ['<svg viewBox="0 0 540 218" width="100%%" role="img" aria-label="%s">'
+               % escape(snapshot.get('title', ''), quote=True),
+               '<path d="M40 12 V192 H520" fill="none" stroke="#9ca3af"/>',
+               '<text x="2" y="17" font-size="10">%.4g</text><text x="2" y="191" font-size="10">%.4g</text>'
+               % (plot['high'], plot['low'])]
+        if plot.get('line'):
+            svg.append('<line x1="40" x2="520" y1="%.2f" y2="%.2f" stroke="#dc692e" stroke-width="2"/>'
+                       % tuple(plot['line']))
+        if plot.get('timeline') and len(points) > 1:
+            svg.append('<polyline points="%s" fill="none" stroke="#014099" stroke-width="2"/>'
+                       % ' '.join('%.2f,%.2f' % tuple(row) for row in points))
+        else:
+            svg.extend('<circle cx="%.2f" cy="%.2f" r="2.5" fill="#014099" opacity=".65"/>'
+                       % tuple(row) for row in points)
+        html.append(''.join(svg) + '</svg>')
+    columns = snapshot.get('columns') or []
+    for start in range(2, max(3, len(columns)), 6) if columns else ():
+        indices = [*range(min(2, len(columns))), *range(start, min(start + 6, len(columns)))]
+        header = ''.join('<th>%s</th>' % escape(columns[i]) for i in indices)
+        table_rows = snapshot.get('rows', [])
+        for offset in range(0, len(table_rows), 12):
+            rows = ''.join('<tr>%s</tr>' % ''.join('<td>%s</td>' % escape(row[i]) for i in indices)
+                           for row in table_rows[offset:offset + 12])
+            html.append('<table class="data"><thead><tr>%s</tr></thead><tbody>%s</tbody></table>' % (header, rows))
+    return ''.join(html)
+
+
 def _block(block):
     kind = block.get('type')
     title = '<div class="block-title">%s</div>' % escape(block.get('title', '')) if block.get('title') else ''
     if kind == 'text':
         html = block.get('html') or escape(block.get('text', '')).replace('\n', '<br>')
         return title + _cm_class(_paragraphs(_decorate(html)))
+    if kind == 'analysis':
+        return title + _analysis(block)
     if kind == 'image':
         return '<figure>%s<img src="/api/library/file/%d" alt="%s"></figure>' % (
             title, int(block.get('asset_id') or 0), escape(block.get('asset_name', '')))
@@ -268,6 +303,8 @@ def _has_content(blocks):
             if plain:
                 return True
         elif kind == 'image' and block.get('asset_id'):
+            return True
+        elif kind == 'analysis' and (block.get('analysis') or {}).get('samples'):
             return True
         elif kind in ('chart', 'table') and block.get('data'):
             return True

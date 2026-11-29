@@ -30,6 +30,8 @@
       style="max-width: 100%; height: auto"
     />
 
+    <AnalysisSnapshot v-else-if="block.type === 'analysis'" :analysis="block.analysis" />
+
     <template v-else>
       <svg
         v-if="block.type === 'chart' && chart.points"
@@ -63,6 +65,7 @@
 
 <script setup>
 import { computed } from 'vue';
+import AnalysisSnapshot from './AnalysisSnapshot.vue';
 import RichText from './RichText.vue';
 import { fileUrl } from '../api';
 import { escapeHtml } from '../utils/format';
@@ -76,7 +79,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['action', 'html', 'move']);
 
-const TYPE_LABEL = { text: '文字组件', chart: '指标图表', table: '数据表格', image: '图片' };
+const TYPE_LABEL = { text: '文字组件', chart: '指标图表', table: '数据表格', analysis: '指标分析', image: '图片' };
 const typeLabel = computed(() => TYPE_LABEL[props.block.type] || '组件');
 const plainHtml = computed(() => escapeHtml(props.block.text || '').replaceAll('\n', '<br>'));
 

@@ -1,14 +1,18 @@
 <template>
   <div>
-    <PageContainer :title="title">
+    <PageContainer title="资料库">
       <template #actions>
-        <el-button @click="openFolderDialog">新建文件夹</el-button>
-        <el-button type="primary" @click="openUploadDialog">
+        <el-button v-if="area" @click="openFolderDialog">新建文件夹</el-button>
+        <el-button v-if="area" type="primary" @click="openUploadDialog">
           {{ area === 'docs' ? '新建文档' : isMaterials ? '上传素材' : '上传文件' }}
         </el-button>
       </template>
 
-    <div class="panel" style="padding: 0">
+    <el-tabs v-if="tabs.length" :model-value="area" aria-label="资料分区" @tab-change="chooseArea">
+      <el-tab-pane v-for="tab in tabs" :key="tab.key" :label="tab.label" :name="tab.key" />
+    </el-tabs>
+    <el-empty v-if="!area" description="当前账号暂无可用的资料分区" />
+    <div v-else class="panel" style="padding: 0">
       <div class="lib-toolbar">
         <el-button v-if="parentId" size="small" @click="goUp">← 返回上级</el-button>
         <span class="lib-path">当前位置：{{ trail.map(item => item.name).join(' / ') || '全部资料' }}</span>
@@ -179,27 +183,35 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Folder } from '@element-plus/icons-vue';
 import PageContainer from '../components/PageContainer.vue';
 import { api, downloadUrl, fileUrl } from '../api';
-import { library, memberName, refresh, user } from '../store/session';
+import { library, memberName, refresh, session, user } from '../store/session';
 import { fileSize, localTime } from '../utils/format';
 
-const route = useRoute();
-const area = computed(() => route.params.area || 'cloud');
+const route = useRoute(), router = useRouter();
+const divisions = [
+  { key:'cloud', label:'云盘', permission:'云盘' },
+  { key:'docs', label:'文档管理库', permission:'文档管理库' },
+  { key:'materials', label:'素材库', permission:'素材库' },
+];
+const tabs = computed(() => {
+  const menus = user.value.menus || [];
+  const visibility = session.data?.menu_visibility || {};
+  return divisions.filter(tab => {
+    const authorized = user.value.role === 'admin' || menus.includes('*') || menus.includes(tab.permission);
+    const visible = visibility['group:资料库'] !== false && visibility['/library/' + tab.key] !== false;
+    return authorized && (visible || route.query.area === tab.key);
+  });
+});
+const area = computed(() => tabs.value.find(tab => tab.key === route.query.area)?.key || tabs.value[0]?.key || '');
 const isMaterials = computed(() => area.value === 'materials');
-
-const TITLE = { cloud: '云盘', docs: '文档管理库', materials: '素材库' };
-const title = computed(() => TITLE[area.value] || '云盘');
-const description = computed(() =>
-  isMaterials.value
-    ? '素材库支持三级分类，可直接插入研报、预览与批量下载。'
-    : area.value === 'docs'
-      ? '文档在组织内共享，仅创建人与管理员可修改。'
-      : '云盘用于存放文件，支持文件夹与批量下载。'
-);
+function chooseArea(key) {
+  if (!tabs.value.some(tab => tab.key === key) || route.query.area === key) return;
+  router.replace({ name:'libraryHome', query:{ ...route.query, area:key } });
+}
 
 const parentId = ref(null);
 const selected = ref([]);

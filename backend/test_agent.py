@@ -94,7 +94,7 @@ class AgentApi(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(body['configured'])
         names = {x['name'] for x in body['tools']}
-        self.assertTrue({'list_reports', 'get_report', 'save_chapter_draft'} <= names)
+        self.assertTrue({'list_reports', 'get_report', 'save_chapter_draft', 'prepare_system_action'} <= names)
         self.assertIn('未配置', body['source'])
 
         # 线程 CRUD
@@ -170,6 +170,11 @@ with SessionFactory() as s:
 built = {tool.name: tool for tool in tools.build_tools(user)}
 out = json.loads(built['list_reports'].invoke({'keyword': '', 'status': '', 'limit': 10}))
 assert out['count'] >= 1, out
+prepare = built['prepare_system_action']
+for action in ('create_draft','sync_source','extract_viewpoints','insert_basket'):
+    assert json.loads(prepare.invoke({'action':action}))['status'] == 'awaiting_confirmation'
+assert 'error' in json.loads(prepare.invoke({'action':'report_transition','report_id':rid,'transition':'发布'}))
+assert json.loads(prepare.invoke({'action':'report_transition','report_id':rid,'transition':'提交'}))['parameters']['report_id'] == rid
 
 report = json.loads(built['get_report'].invoke({'report_id': rid}))
 assert report['id'] == rid and report['sections'], report
@@ -215,6 +220,28 @@ out = json.loads(built['load_report_skill'].invoke({'skill_id':'daily-research'}
 assert '日度与周度研究写作' in out['markdown'], out
 out = json.loads(built['search_library'].invoke({'keyword': '不存在的东西'}))
 assert out['count'] == 0, out
+with SessionFactory() as s:
+    role = db.Role(name='只看文档',base_role='researcher',menus=json.dumps(['文档管理库'],ensure_ascii=False))
+    s.add(role);s.flush()
+    restricted = User(name='limited',role='researcher',role_id=role.id,enabled=1)
+    s.add(restricted)
+    s.add_all([
+        db.LibraryItem(name='权限验证文档',kind='document',area='docs',body='权限验证可见正文',deleted=0),
+        db.LibraryItem(name='权限验证云盘',kind='document',area='cloud',body='权限验证受限正文',deleted=0),
+    ])
+    s.flush()
+    limited_id = restricted.id
+    s.commit()
+restricted_tools = {tool.name:tool for tool in tools.build_tools({'id':limited_id,'name':'limited','role':'researcher'})}
+assert 'error' in json.loads(restricted_tools['query_indicator'].invoke({'source':'Wind','indicator':'铜库存'}))
+assert 'error' in json.loads(restricted_tools['get_report'].invoke({'report_id':rid}))
+assert 'error' in json.loads(restricted_tools['prepare_system_action'].invoke({'action':'sync_source'}))
+visible = json.loads(restricted_tools['search_library'].invoke({'keyword':'权限验证'}))
+assert [row['area'] for row in visible['items']] == ['docs'], visible
+with SessionFactory() as s:
+    s.get(User, limited_id).enabled = 0
+    s.commit()
+assert 'error' in json.loads(restricted_tools['search_library'].invoke({'keyword':'权限验证'}))
 print('AGENT_TOOLS_OK')
 ''' % {'backend': str(BACKEND.resolve())}
 

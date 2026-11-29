@@ -157,12 +157,18 @@ def _dict(vp: Viewpoint) -> dict:
 
 @router.get('', summary='观点库列表（到期自动结算）')
 def list_viewpoints(request: Request, session: Session = Depends(get_session)):
-    _auth(request, session)
-    settle_due(session)
-    rows = session.execute(select(Viewpoint).order_by(Viewpoint.id.desc())).scalars().all()
+    user = _auth(request, session)
+    query = select(Viewpoint).order_by(Viewpoint.id.desc())
+    commodity = request.query_params.get('commodity')
+    if commodity:
+        query = query.where(Viewpoint.commodity == commodity)
+        if request.query_params.get('include_history') != '1':
+            query = query.where(Viewpoint.status == '在途')
+    else:
+        settle_due(session)
+    rows = session.execute(query).scalars().all()
     import manual_engine
     from db import Report
-    user = _auth(request, session)
     rows = [x for x in rows if not x.report_id or ((report := session.get(Report, x.report_id)) and manual_engine.can_view(session, report, user))]
     return {'items': [_dict(x) for x in rows], 'threshold': SETTLE_THRESHOLD}
 

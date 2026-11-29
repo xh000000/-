@@ -214,6 +214,56 @@ class Event(Base, MappingMixin):
     at: Mapped[str | None] = mapped_column(big_text())
 
 
+class PlantMaintenance(Base, MappingMixin):
+    __tablename__ = 'plant_maintenance'
+    __table_args__ = (UniqueConstraint('commodity_id', 'facility_key', 'start_date', name='uq_plant_outage_start'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    commodity_id: Mapped[int] = mapped_column(Integer, index=True)
+    facility_key: Mapped[str] = mapped_column(String(64))
+    start_date: Mapped[str] = mapped_column(String(10))
+    restart_date: Mapped[str] = mapped_column(String(10))
+    owner_id: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    content: Mapped[str] = mapped_column(big_text())
+
+
+class SupplyBalance(Base, MappingMixin):
+    __tablename__ = 'supply_balances'
+    __table_args__ = (UniqueConstraint('commodity_id', 'period', 'kind', name='uq_supply_balance_period'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    commodity_id: Mapped[int] = mapped_column(Integer, index=True)
+    period: Mapped[str] = mapped_column(String(7))
+    kind: Mapped[str] = mapped_column(String(12))
+    owner_id: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    content: Mapped[str] = mapped_column(big_text())
+
+
+class ResearchTemplate(Base, MappingMixin):
+    __tablename__ = 'research_templates'
+    __table_args__ = (UniqueConstraint('owner_id', 'commodity_id', 'name_key', name='uq_research_template_name'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(Integer, index=True)
+    commodity_id: Mapped[int] = mapped_column(Integer)
+    name_key: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(80))
+    settings: Mapped[str] = mapped_column(big_text())
+
+
+class ResearchCalendarEvent(Base, MappingMixin):
+    __tablename__ = 'research_calendar_events'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_date: Mapped[str] = mapped_column(String(10), index=True)
+    category: Mapped[str] = mapped_column(String(24))
+    commodity_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    source_url: Mapped[str] = mapped_column(big_text(), default='')
+    notes: Mapped[str] = mapped_column(big_text(), default='')
+    owner_id: Mapped[int] = mapped_column(Integer)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    exchange: Mapped[str | None] = mapped_column(String(8), default='')
+
+
 class Observation(Base, MappingMixin):
     """一个数据点：某来源、某指标、某日期的取值。
 

@@ -22,12 +22,35 @@
           </div></el-form-item>
           <el-form-item label="参考资料"><div class="wide"><el-select v-model="form.library_ids" multiple filterable :multiple-limit="8" :disabled="running || starting || checking" clearable placeholder="可选：选择资料库中已解析的文档，最多8条" style="width:100%"><el-option v-for="item in materialOptions" :key="item.id" :label="item.name" :value="item.id" /></el-select><p class="caption">指标按章节关联品种和研报日期读取，资料正文只发送给当前启用的外部模型。</p></div></el-form-item>
         </el-form>
-        <div class="generation-actions"><el-button :loading="checking" :disabled="running || starting || checking || !form.section_ids.length || !form.skill_ids.length" @click="checkEvidence">检查研究依据</el-button><el-button type="primary" :loading="starting" :disabled="running || checking || !preview || !form.skill_ids.length || !form.section_ids.length" @click="start">生成所选章节候选</el-button><el-button v-if="running && job.can_cancel !== false" :loading="cancelling" @click="cancelJob">取消任务</el-button></div>
+        <div class="generation-actions"><el-button :loading="checking" :disabled="running || starting || checking || !form.section_ids.length || !form.skill_ids.length" @click="checkEvidence">检查研究依据</el-button><el-button type="primary" :loading="starting" :disabled="running || checking || !preview?.has_evidence || !!preview?.model_error || !form.skill_ids.length || !form.section_ids.length" @click="start">生成所选章节候选</el-button><el-button v-if="running && job.can_cancel !== false" :loading="cancelling" @click="cancelJob">取消任务</el-button></div>
         <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="generation-note" />
         <div v-if="preview" class="generation-note">
-          <el-alert :title="previewSummary" :type="previewHasWarnings ? 'warning' : 'success'" :closable="false" show-icon /><p class="caption">已完成依据检查，请核对下方来源、日期和资料缺口，再点击生成；此时才会调用模型。</p>
-          <p>启用模型：{{ preview.model?.model || 'CLI 默认模型' }} · {{ preview.model?.base_url }}</p>
-          <el-collapse><el-collapse-item v-for="item in preview.sections" :key="item.id" :name="item.id" :title="`${item.title || '未命名章节'} · ${item.evidence.data.length} 条指标 / ${item.evidence.materials.length} 条资料`"><p v-for="warning in item.evidence.warnings" :key="warning" class="warning">{{ warning }}</p><EvidenceList :evidence="item.evidence" /></el-collapse-item></el-collapse>
+          <el-alert :title="previewSummary" :type="previewHasWarnings ? 'warning' : 'success'" :closable="false" show-icon />
+          <p v-if="preview.model_error" class="warning">{{ preview.model_error }}</p>
+          <p v-else class="caption">启用模型：{{ preview.model?.model }}</p>
+          <el-collapse>
+            <el-collapse-item v-for="item in preview.sections" :key="item.id" :name="item.id"
+              :title="`${item.title || '未命名章节'} · ${item.evidence.data.length} 条指标 / ${item.evidence.materials.length} 条资料`">
+              <p class="caption">依据截止日期：{{ item.evidence.as_of }}</p>
+              <p v-for="warning in item.evidence.warnings" :key="warning" class="warning">{{ warning }}</p>
+              <p v-if="missingCommodities(item.evidence).length" class="warning">
+                未收录指标的品种：{{ missingCommodities(item.evidence).join('、') }}。可在指标管理核对品种绑定与数据日期，或选入参考资料。
+              </p>
+              <el-table v-if="item.evidence.series?.length" :data="item.evidence.series" size="small">
+                <el-table-column prop="source" label="来源" min-width="100" />
+                <el-table-column prop="indicator" label="指标" min-width="130" />
+                <el-table-column prop="unit" label="单位" min-width="70" />
+                <el-table-column prop="latest" label="最新日期" min-width="105" />
+                <el-table-column label="时效" min-width="175">
+                  <template #default="{row}">
+                    <span :class="{warning: row.stale}">{{ row.age_days }} 天前{{ row.stale ? ' · 需核对' : '' }}</span>
+                    <span class="caption"> · {{ row.interval_days == null ? '频率待确认' : `约每 ${row.interval_days} 天` }}</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <details><summary>查看逐条指标和资料</summary><EvidenceList :evidence="item.evidence" /></details>
+            </el-collapse-item>
+          </el-collapse>
         </div>
         <el-select v-if="jobs.length > 1" :model-value="job?.id" aria-label="切换生成任务" class="generation-note" style="width:100%" @change="selectJob"><el-option v-for="item in jobs" :key="item.id" :value="item.id" :label="`${(item.created_at || '').replace(/\.\d+(?= UTC$)/, '')} · ${item.initiator || '本人'} · ${item.status}`" /></el-select>
         <div v-if="job" class="generation-job">
@@ -89,8 +112,17 @@ const editorName=id=>id===user.value.id ? '我' : members.value.find(x=>x.id===i
 const pendingJob=id=>jobs.value.find(j=>j.shared && ['排队中','运行中','已完成','部分采用','失败'].includes(j.status) && !j.result?.reviews?.[id] && (
  ['排队中','运行中'].includes(j.status) ? j.planned_section_ids?.includes(id) : j.result?.sections?.some(x=>x.id===id)));
 const pendingIds=computed(()=>new Set(sections.value.filter(x=>pendingJob(x.id)).map(x=>x.id)));
-const previewHasWarnings=computed(()=>preview.value?.sections?.some(x=>x.evidence.warnings?.length));
-const previewSummary=computed(()=>{const list=preview.value?.sections || [];const empty=list.filter(x=>!x.evidence.data.length && !x.evidence.materials.length).length;return `已检查 ${list.length} 章${empty ? `，其中 ${empty} 章资料不足，仅生成待补充说明` : ''}${previewHasWarnings.value ? '；请先核对数据时效与提示' : '，研究依据可用'}`;});
+function missingCommodities(evidence) {
+  return (evidence.coverage || []).filter(item => !item.points).map(item => item.code ? `${item.name}（${item.code}）` : item.name);
+}
+const previewHasWarnings = computed(() => !!preview.value?.model_error ||
+  preview.value?.sections.some(x => x.evidence.warnings.length || missingCommodities(x.evidence).length));
+const previewSummary = computed(() => {
+  const list = preview.value?.sections || [];
+  const empty = list.filter(x => !x.evidence.data.length && !x.evidence.materials.length).length;
+  if (list.length && empty === list.length) return `已检查 ${list.length} 章，均缺少研究依据，请先补充指标或资料`;
+  return `已检查 ${list.length} 章${empty ? `，其中 ${empty} 章只会生成待补充说明` : ''}`;
+});
 const materialOptions=computed(()=>library.value.filter(x=>!x.deleted && x.body && x.kind!=='folder' && (isShared.value ? x.area!=='cloud' : (x.area!=='cloud' || x.owner===user.value.id || user.value.role==='admin'))));
 const running=computed(()=>['排队中','运行中'].includes(job.value?.status));
 const watchShared=computed(()=>job.value?.shared && ['已完成','部分采用'].includes(job.value?.status));
@@ -130,7 +162,7 @@ watch(pendingIds,ids=>{const next=form.section_ids.filter(id=>!ids.has(id));if(n
 watch(()=>[...form.skill_ids,...form.section_ids,...form.library_ids],()=>{preview.value=null;});
 watch(visible,value=>{if(value)load();else{stop();epoch++;}},{immediate:true});
 onBeforeUnmount(()=>{stop();epoch++;});
-async function checkEvidence(){checking.value=true;error.value='';try{preview.value=await api('report-ai/preview',input());}catch(e){error.value=errorHelp(e.message);}finally{checking.value=false;}}
+async function checkEvidence(){checking.value=true;preview.value=null;error.value='';try{preview.value=await api('report-ai/preview',input());}catch(e){error.value=errorHelp(e.message);}finally{checking.value=false;}}
 async function start(){
  if(starting.value||running.value)return;
  if(!preview.value){error.value='请先检查研究依据，核对生成范围和数据缺口后再生成';return;}
@@ -159,7 +191,7 @@ async function apply(){
  catch(e){error.value=e.message;}finally{applying.value=false;}
 }
 const EvidenceList=defineComponent({props:['evidence'],setup(p){return()=>h('div',{class:'evidence-list'},[
- h('ul',{},(p.evidence?.data || []).map(x=>h('li',{},`[${x.id}] ${x.source} / ${x.indicator} · ${x.date} · ${x.value} ${x.unit}`))),
+ h('ul',{},(p.evidence?.data || []).map(x=>h('li',{},`[${x.id}] ${x.source} / ${x.indicator} · ${x.date} · ${x.value} ${x.unit}${x.match_method ? ` · ${x.commodity} ${x.commodity_code || ''}（${x.match_method}）` : ''}`))),
  h('ul',{},(p.evidence?.materials || []).map(x=>h('li',{},[`[${x.id}] ${x.name} · ${x.updated || ''}`,h('p',{},x.excerpt)])))
 ]);}});
 </script>

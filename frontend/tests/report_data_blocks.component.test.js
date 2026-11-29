@@ -4,9 +4,12 @@ import {nextTick} from 'vue';
 import ElementPlus from 'element-plus';
 import ReportEditorView from '../src/views/ReportEditorView.vue';
 import ReportBlock from '../src/components/ReportBlock.vue';
+import {stageAnalysis,stageAnalysisBatch,stageCalendarCitation,stageResearchBasket} from '../src/utils/analysisCitation';
+import {actionRecords,registerAction} from '../src/utils/agentActionRecords';
 import {api} from '../src/api';
 import {reports,indicators} from '../src/store/session';
-vi.mock('vue-router',()=>({useRoute:()=>({params:{id:'1'}}),useRouter:()=>({push:vi.fn()}),onBeforeRouteLeave:vi.fn()}));
+const {routeQuery,replace}=vi.hoisted(()=>({routeQuery:{},replace:vi.fn()}));
+vi.mock('vue-router',()=>({useRoute:()=>({params:{id:'1'},query:routeQuery}),useRouter:()=>({push:vi.fn(),replace}),onBeforeRouteLeave:vi.fn()}));
 vi.mock('../src/api',()=>({api:vi.fn(),fileUrl:id=>'/file/'+id,printUrl:id=>'/print/'+id}));
 vi.mock('../src/store/session',async()=>{
  const {ref}=await import('vue');const reports=ref([]);
@@ -29,7 +32,7 @@ async function insert(kind){
  await button(body(),'插入当前章节').trigger('click');await ready();
 }
 beforeEach(()=>{
- vi.clearAllMocks();indicators.value=[{source:'测试源',indicator:'铜收盘价',unit:'元/吨',latest:'2026-11-18'}];
+ vi.clearAllMocks();delete routeQuery.analysis;sessionStorage.clear();indicators.value=[{source:'测试源',indicator:'铜收盘价',unit:'元/吨',latest:'2026-11-18'}];
  api.mockImplementation(async(path,data)=>{
   if(path.startsWith('data/series?'))return {points,unit:'元/吨'};
   if(path==='personal-save'){
@@ -96,4 +99,65 @@ describe('章节设置编号',()=>{
   await button(dialog,'保存设置').trigger('click');await ready();
   expect(api).toHaveBeenCalledWith('chapters',expect.objectContaining({action:'edit',label:'附录A',title:'测试章节'}));
  });
+});
+
+it('引用快照后定位到章节，只有显式保存才提交快照',async()=>{
+ const analysis={title:'基差',summary:['数据来源：现货减期货'],samples:[['2026-11-18',10,7,3]]};
+ stageAnalysis(1,'s1',analysis);routeQuery.analysis='1';
+ await mountEditor();
+ expect(wrapper.findComponent(ReportBlock).props('block')).toMatchObject({type:'analysis',analysis});
+ expect(wrapper.text()).toContain('查看快照样本');
+ expect(api.mock.calls.some(([path])=>path==='personal-save')).toBe(false);
+ await button(wrapper,'保存本章').trigger('click');await ready();
+ expect(api).toHaveBeenCalledWith('personal-save',expect.objectContaining({
+  document:expect.objectContaining({sections:[expect.objectContaining({blocks:[expect.objectContaining({analysis})]})]}),
+ }));
+});
+
+it('研究事件引用保留日期和出处，并随章节保存',async()=>{
+ const text='2026-11-28 · 交割 · 铜 · 交割公告\n数据来源：https://example.com/notice';
+ stageCalendarCitation(1,'s1',text);routeQuery.analysis='1';
+ await mountEditor();
+ expect(wrapper.findComponent(ReportBlock).props('block')).toMatchObject({type:'text',title:'研究日历',text});
+ expect(api.mock.calls.some(([path])=>path==='personal-save')).toBe(false);
+ await button(wrapper,'保存本章').trigger('click');await ready();
+ expect(api).toHaveBeenCalledWith('personal-save',expect.objectContaining({
+  document:expect.objectContaining({sections:[expect.objectContaining({blocks:[expect.objectContaining({text})]})]}),
+ }));
+});
+
+it('整组引用按勾选顺序插入同一章节，并在手动保存时一起提交', async () => {
+ const analyses = [
+  { title:'铜现货价', summary:['数据来源：现货'], samples:[['2026-11-18',10]] },
+  { title:'铜库存', summary:['数据来源：库存'], samples:[['2026-11-18',8]] },
+ ];
+ stageAnalysisBatch(1,'s1',analyses);
+ routeQuery.analysis = '1';
+ await mountEditor();
+ expect(wrapper.findAllComponents(ReportBlock).map(item => item.props('block').analysis)).toEqual(analyses);
+ expect(api.mock.calls.some(([path]) => path === 'personal-save')).toBe(false);
+ await button(wrapper,'保存本章').trigger('click');
+ await ready();
+ const [, payload] = api.mock.calls.find(([path]) => path === 'personal-save');
+ expect(payload.document.sections[0].blocks.map(block => block.analysis)).toEqual(analyses);
+});
+
+it('素材篮的图表和事件文字一起插入章节，保存时保留来源', async () => {
+ const analysis = { title:'铜会员持仓', summary:['来源：上期所'], samples:[['2026-11-18',10]] };
+ const text = '铜 · 2026-11-18 · 交易所事件\n官方来源：https://example.com/notice';
+ const reference = registerAction(1,'basket-save-test',{action:'insert_basket',parameters:{}});
+ stageResearchBasket(1,'s1',[
+  { type:'analysis', title:analysis.title, analysis },
+  { type:'text', title:'铜交割事件', text },
+ ], reference);
+ routeQuery.analysis = '1';
+ await mountEditor();
+ expect(wrapper.findAllComponents(ReportBlock).map(item => item.props('block').type)).toEqual(['analysis','text']);
+ expect(actionRecords(1,'basket-save-test')[0].status).toBe('staged');
+ expect(api.mock.calls.some(([path]) => path === 'personal-save')).toBe(false);
+ await button(wrapper,'保存本章').trigger('click');
+ await ready();
+ const [, payload] = api.mock.calls.find(([path]) => path === 'personal-save');
+ expect(payload.document.sections[0].blocks).toMatchObject([{analysis}, {text}]);
+ expect(actionRecords(1,'basket-save-test')[0].status).toBe('saved');
 });

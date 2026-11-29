@@ -134,6 +134,7 @@
             <el-button size="small" type="primary" plain title="默认只生成本章候选，可在弹窗里改选其他章节或整篇" @click="openSkillGenerator(section.id)">AI 生成</el-button>
           </template>
           <span v-else class="caption">{{ detailMode ? '只读浏览' : '本章节不可编辑（已提交或未分配给你）' }}</span>
+          <el-button v-if="section" size="small" @click="openCommodityResearch">查看品种研究</el-button>
           <span class="grow"></span>
           <span class="caption">本章 {{ section?.state || '未提交' }} · v{{ section?.revision }}</span>
           <template v-if="sectionEditable">
@@ -444,6 +445,8 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { updateAction } from '../utils/agentActionRecords';
+import { takeAnalysis, REPORT_BLOCK_LIMIT } from '../utils/analysisCitation';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Document, Grid, Loading, Lock, Picture, Setting, TrendCharts } from '@element-plus/icons-vue';
@@ -594,6 +597,7 @@ const isBlankBlock = block => {
     return !plain;
   }
   if (block.type === 'image') return !block.asset_id;
+  if (block.type === 'analysis') return !block.analysis?.samples?.length;
   return !(block.data && block.data.length);
 };
 
@@ -669,6 +673,18 @@ const sectionCommodities = computed(() =>
     .map(item => ({ id: item.id, name: item.name, code: item.code || '' }))
 );
 
+function openCommodityResearch() {
+  if (dirty.value) return ElMessage.warning('请先保存本章修改，再打开品种研究');
+  const linked = sectionCommodities.value[0];
+  const fallback = commodities.value.find(item => item.enabled && item.name === report.value?.commodity);
+  const commodity = linked || fallback;
+  router.push({ name: 'commodityResearch', query: {
+    ...(commodity ? { commodity: String(commodity.id) } : {}),
+    report: String(report.value.id), section: section.value.id,
+    ...(detailMode.value ? { mode: 'view' } : {}),
+  } });
+}
+
 const commodityLabel = item => (item.code ? `${item.name} ${item.code}` : item.name);
 
 /* ---------- 草稿生命周期 ---------- */
@@ -738,8 +754,53 @@ function beforeUnload(event) {
   event.preventDefault();
   event.returnValue = '';
 }
+let basketAction = null;
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload);
+  if (route.query?.section && draft.value) {
+    const index = draft.value.sections.findIndex(item => item.id === route.query.section);
+    if (index >= 0) chapterIndex.value = index;
+  }
+  if (route.query?.analysis === '1' && draft.value && report.value) {
+    const pending = takeAnalysis(report.value.id);
+    const target = draft.value.sections.find(item => item.id === pending?.sectionId);
+    if (target && canEditReport.value && chapterEditable(target)) {
+      chapterIndex.value = draft.value.sections.indexOf(target);
+      if (typeof pending.calendarText === 'string') {
+        const text = pending.calendarText.slice(0, 50000);
+        appendBlock({ id: makeId(), type: 'text', span: 12, title: '研究日历', text }, target);
+        ElMessage.success('研究事件已插入草稿，请保存本章');
+      } else {
+        const materials = pending.materials || (pending.analyses || [pending.analysis])
+          .map(analysis => ({ type:'analysis', title:analysis?.title, analysis }));
+        const existingCount = draft.value.sections.reduce((sum, item) => sum + item.blocks.length, 0);
+        const valid = Array.isArray(materials) && materials.length && materials.every(item =>
+          typeof item?.title === 'string' && item.title.trim() &&
+          (item.type === 'text' ? typeof item.text === 'string' && item.text.trim()
+            : item.type === 'analysis' && item.analysis?.title));
+        if (!valid || existingCount + materials.length > REPORT_BLOCK_LIMIT) {
+          ElMessage.warning('引用无效，或插入后会超过研报的 150 个组件上限');
+        } else {
+          const inserted = [];
+          for (const material of materials) {
+            const content = material.type === 'text' ? { text:material.text.slice(0, 50000) } : { analysis:material.analysis };
+            const id = makeId();
+            appendBlock({ id, type:material.type, span:12, title:material.title, ...content }, target);
+            inserted.push(id);
+          }
+          if (pending.actionReference?.userId === user.value.id) {
+            const link = {name:'editor', params:{id:report.value.id}, query:{section:target.id}};
+            basketAction = {reference:pending.actionReference, sectionId:target.id, ids:inserted, route:link};
+            updateAction(basketAction.reference, {status:'staged', message:'素材已插入编辑器，请保存草稿。', route:link});
+          }
+          ElMessage.success(pending.materials ? '所选素材已插入，请保存研报' : '分析已插入草稿，请保存研报');
+        }
+      }
+    } else {
+      ElMessage.warning('引用已失效，或当前账号无法编辑该章节');
+    }
+    router.replace({ path: route.path, query: { ...route.query, analysis: undefined } });
+  }
   if (route.query?.ai === 'setup' && shared.value && creator.value && editable.value) {
     aiSetup.value = true;
   } else if (route.query?.ai === '1' && canUseSkills.value && editable.value) {
@@ -774,9 +835,10 @@ async function save(refreshData = false) {
   if (!current || !draft.value) return;
   busy.value = true;
   try {
+    let response;
     if (shared.value) {
       const target = section.value;
-      await api('chapter/save', {
+      response = await api('chapter/save', {
         id: current.id,
         section_id: target.id,
         revision: target.revision,
@@ -784,12 +846,24 @@ async function save(refreshData = false) {
         refresh: refreshData,
       });
     } else {
-      await api('personal-save', {
+      response = await api('personal-save', {
         id: current.id,
         version: current.version,
         document: draft.value,
         refresh: refreshData,
       });
+    }
+    if (basketAction && (!shared.value || section.value?.id === basketAction.sectionId)) {
+      if (response.ok !== true) {
+        updateAction(basketAction.reference, {status:'unknown', message:'保存接口未返回明确结果，请核对研报。', route:basketAction.route});
+        throw new Error('保存接口未返回明确结果，请核对研报');
+      }
+      const blocks = draft.value.sections.find(item => item.id === basketAction.sectionId)?.blocks || [];
+      const savedCount = basketAction.ids.filter(id => blocks.some(block => block.id === id)).length;
+      updateAction(basketAction.reference, {status:savedCount ? 'saved' : 'failed',
+        message:savedCount ? '已保存 ' + savedCount + ' 项素材（原插入 ' + basketAction.ids.length + ' 项）。' : '本次保存未包含从素材篮插入的组件。',
+        route:basketAction.route});
+      basketAction = null;
     }
     await refresh();
     initDraft(true);
@@ -897,7 +971,7 @@ function appendBlock(block, target = section.value) {
   if (draft.value.layout === 'free') {
     const bottom = Math.max(54, ...blocks.map((item, index) => (item.y ?? 70 + index * 230) + (item.height ?? 210)));
     Object.assign(block, { x: 30, y: blocks.length ? bottom + 16 : 70, width: 620,
-      height: block.type === 'table' ? 420 : block.type === 'chart' ? 300 : 210 });
+      height: ['table', 'analysis'].includes(block.type) ? 420 : block.type === 'chart' ? 300 : 210 });
   }
   blocks.push(block);
 }

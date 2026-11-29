@@ -144,9 +144,12 @@ def get_task(task_id: str, request: Request, session: Session = Depends(get_sess
 @router.post('/pipeline/run', summary='触发 AI 日报流水线（兼容旧客户端生成草稿，人工核对后送审）')
 async def post_pipeline(request: Request, session: Session = Depends(get_session)):
     user = _auth(request, session)
-    if user['role'] not in ('admin', 'researcher'):
+    from agent.tools import current_account, has_access
+    account = current_account(session, user)
+    if (not account or user['role'] not in ('admin', 'researcher')
+            or not all(has_access(session, account, {menu}) for menu in ('研报中心', '数据中心'))):
         import app as platform
-        raise platform.ApiError(403, '仅研究员或管理员可触发日报流水线')
+        raise platform.ApiError(403, '日报流水线需要研究员或管理员角色以及研报中心、数据中心权限')
     data = await _body(request)
     import agent.pipeline as pipeline
     task_id = pipeline.enqueue(session, user, int(data.get('category_id') or 0))
