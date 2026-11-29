@@ -26,7 +26,7 @@
           </div>
         </li>
       </ul>
-      <ResearchSnapshotCitation label="将所选素材插入研报" :materials="selectedMaterials" :action-reference="actionReference"
+      <ResearchSnapshotCitation label="将所选素材插入研报" :materials="selectedMaterials" @target="target => emit('target',target)" :action-reference="actionReference"
         :preferred-report-id="preferredReportId" :preferred-section-id="preferredSectionId" />
     </template>
   </component>
@@ -39,6 +39,7 @@ import { useResearchBasket } from '../utils/researchBasket';
 import AnalysisSnapshot from './AnalysisSnapshot.vue';
 import ResearchSnapshotCitation from './ResearchSnapshotCitation.vue';
 
+const emit = defineEmits(['target']);
 const props = defineProps({ embedded:Boolean, actionReference:Object, preferredReportId:[Number, String], preferredSectionId:String });
 const { entries, remove, move } = useResearchBasket();
 const visible = ref(false), selection = ref([]), previewId = ref('');

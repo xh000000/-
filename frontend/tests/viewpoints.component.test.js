@@ -3,7 +3,7 @@ import {mount,flushPromises,DOMWrapper} from '@vue/test-utils';
 import ElementPlus from 'element-plus';
 import ViewpointsView from '../src/views/ViewpointsView.vue';
 import {api} from '../src/api';
-vi.mock('vue-router',()=>({useRouter:()=>({push:vi.fn()})}));
+vi.mock('vue-router',()=>({useRoute:()=>({query:{}}),useRouter:()=>({push:vi.fn()})}));
 vi.mock('../src/api',()=>({api:vi.fn()}));
 vi.mock('../src/store/session',async()=>{const {ref}=await import('vue');return {user:ref({id:1,role:'researcher'}),commodities:ref([{name:'铜',code:'CU',enabled:1}])};});
 let wrapper;

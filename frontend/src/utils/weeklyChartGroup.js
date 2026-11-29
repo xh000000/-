@@ -12,7 +12,7 @@ export function weeklyChanges(previous, current, range, today) {
   if (current.error) status.push(current.error);
   if (latest && oldLatest && latest > oldLatest) status.push('有更新');
   if (latest && oldLatest && latest < oldLatest) status.push('最新日期早于基准');
-  if (latest && Date.parse(today) - Date.parse(latest) > 7 * 86_400_000) status.push('距今超过 7 天');
+  if (latest) status.push('距最近观测 ' + Math.max(0,Math.floor((Date.parse(today) - Date.parse(latest)) / 86_400_000)) + ' 个自然日（发布频率未配置）');
   if (revised.length) status.push('修订 ' + revised.length + ' 条');
   if (missing.length && !current.failed) status.push('缺少或冲突 ' + missing.length + ' 条');
   return { latest, oldLatest, revised, status: status.join(' · ') || (historical.length ? '重叠日期无变化' : '无重叠观测') };

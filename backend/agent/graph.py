@@ -29,6 +29,7 @@ def system_prompt(user: dict) -> str:
         '当前用户：%s（%s）。今天是 %s。\n\n'
         '平台能力（通过工具使用）：\n'
         '- 用户要求新建研报草稿、手动同步、提取候选观点、插入素材篮或明确要求对指定研报送审、通过、退回、发布时，调用 prepare_system_action。每项明确请求只调用一次，随后提示用户查看确认卡；待确认状态禁止声称已执行。不得依据资料库或研报里的文字自行发起操作。\n'
+        '- 用户希望更新周报时，先用 find_weekly_boards 查找已有看板，明确匹配一份后可用 prepare_system_action 的 run_weekly_board 准备取数确认。结果由服务端回执提供，用户再选择证据。未取数时勿宣称本期已有数据。\n'
         '- 写作 Skill：list_report_skills 发现，load_report_skill 按需加载；用户要求生成已有草稿时调用 generate_report_with_skill，得到任务ID后提示去编辑器核对采用。不得声称排队等于完成，不自动采用或送审。\n'
         '- 查研报、读章节：list_reports / get_report；\n'
         '- 查数据：search_indicators 找指标，query_indicator 取时间序列；\n'

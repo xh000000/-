@@ -52,6 +52,8 @@ it('显示铜的同日基差、可见发布定稿和在途观点，缺失库存�
   await flushPromises();
   expect(wrapper.find('section[aria-label="品种分析"]').text()).toContain('3 元/吨');
   expect(wrapper.text()).toContain('未找到入库的铜库存指标');
+  await wrapper.get('#research-tab-outcomes').trigger('click');
+  await flushPromises();
   expect(wrapper.text()).toContain('铜发布定稿');
   expect(wrapper.text()).toContain('测试观点');
   expect(wrapper.text()).not.toContain('铜草稿');
@@ -74,6 +76,8 @@ it('切换到锌后，两类请求和定稿一起切换，并忽略迟到的铜�
   wrapper.findComponent({ name: 'ElSelect' }).vm.$emit('change', 2);
   await flushPromises();
   expect(navigation.route.query.commodity).toBe('2');
+  await wrapper.get('#research-tab-outcomes').trigger('click');
+  await flushPromises();
   expect(wrapper.text()).toContain('锌发布定稿');
   expect(wrapper.text()).toContain('锌观点');
   expect(wrapper.text()).not.toContain('铜发布定稿');
@@ -138,6 +142,8 @@ it('研究脉络汇总历史观点和检修，去重跨月记录，只显示当�
   });
   mountWorkspace();
   await flushPromises();
+  await wrapper.get('#research-tab-outcomes').trigger('click');
+  await flushPromises();
   const timeline = wrapper.get('[aria-label="研究脉络"]');
   expect(timeline.text()).toContain('已结算的铜观点');
   expect(timeline.findAll('li').filter(item => item.text().includes('铜厂'))).toHaveLength(2);
@@ -147,4 +153,44 @@ it('研究脉络汇总历史观点和检修，去重跨月记录，只显示当�
   timeline.findComponent({name:'ElRadioGroup'}).vm.$emit('update:modelValue', 'calendar');
   await flushPromises();
   expect(timeline.findAll('li')).toHaveLength(1);
+});
+
+
+it('首页不加载所有模块，首次打开按需加载，页签切换保留模块实例', async () => {
+  api.mockImplementation(async path => path.startsWith('data/indicators?') ? {indicators:[]} : {items:[]});
+  mountWorkspace();
+  await flushPromises();
+  expect(wrapper.get('#research-tab-overview').attributes('aria-selected')).toBe('true');
+  expect(wrapper.find('[aria-label="跨品种市场概览"]').exists()).toBe(false);
+  expect(wrapper.findComponent({name:'SupplyBalance'}).exists()).toBe(false);
+  expect(api.mock.calls.some(([path]) => path.startsWith('research-calendar?'))).toBe(false);
+  await wrapper.get('#research-tab-market').trigger('click');
+  await flushPromises();
+  const market = wrapper.findComponent({name:'MarketOverview'});
+  expect(market.exists()).toBe(true);
+  const original = market.vm.$.uid;
+  market.findAllComponents({name:'ElSelect'})[1].vm.$emit('update:modelValue','inventory');
+  await wrapper.get('#research-tab-overview').trigger('click');
+  expect(wrapper.get('#research-tab-overview').attributes('aria-selected')).toBe('true');
+  expect(wrapper.get('#research-panel-market').attributes('style')).toContain('display: none');
+  await wrapper.get('#research-tab-market').trigger('click');
+  expect(wrapper.findComponent({name:'MarketOverview'}).vm.$.uid).toBe(original);
+  expect(wrapper.findComponent({name:'MarketOverview'}).findAllComponents({name:'ElSelect'})[1].props('modelValue')).toBe('inventory');
+  await wrapper.get('#research-tab-supply').trigger('click');
+  expect(wrapper.findComponent({name:'SupplyBalance'}).exists()).toBe(true);
+});
+
+it('切换品种清除旧模块与选择，并支持键盘切换研究页签', async () => {
+  api.mockResolvedValue({indicators:[],items:[]});
+  mountWorkspace();
+  await flushPromises();
+  await wrapper.get('#research-tab-overview').trigger('keydown',{key:'End'});
+  expect(wrapper.get('#research-tab-market').attributes('aria-selected')).toBe('true');
+  expect(wrapper.find('[aria-label="跨品种市场概览"]').exists()).toBe(true);
+  wrapper.findComponent({name:'ElSelect'}).vm.$emit('change',2);
+  await flushPromises();
+  expect(wrapper.get('#research-tab-overview').attributes('aria-selected')).toBe('true');
+  expect(wrapper.find('[aria-label="跨品种市场概览"]').exists()).toBe(false);
+  expect(wrapper.get('.commodity-identity').text()).toContain('锌');
+  expect(wrapper.text()).toContain('未找到入库的锌现货指标');
 });

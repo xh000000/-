@@ -3,7 +3,7 @@ import { reactive } from 'vue';
 const recordsByThread = reactive(new Map());
 const keyOf = (userId, threadId) => userId && threadId ? 'agent.action-records.' + userId + '.' + threadId : '';
 export const actionNames = {
-  create_draft:'新建研报草稿', sync_source:'同步数据源', extract_viewpoints:'提取候选观点',
+  run_weekly_board:'周报看板取数', create_draft:'新建研报草稿', sync_source:'同步数据源', extract_viewpoints:'提取候选观点',
   insert_basket:'插入研报素材', report_transition:'研报流程操作',
   generate_report_with_skill:'生成研报候选', save_chapter_draft:'保存章节候选',
 };

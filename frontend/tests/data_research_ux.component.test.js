@@ -128,6 +128,7 @@ it('保存周报图表组后重新载入，显示新增日期和历史修订，�
   let week = 0;
   let missing = false;
   api.mockImplementation(async path => {
+    if (path === 'weekly-boards') return {items:[]};
     if (path.startsWith('data/indicators')) {
       const copper = { ...indicators[0], last_date: week ? '2026-11-28' : '2026-11-27' };
       return { sources, indicators: missing ? [copper] : [copper, indicators[1]] };
@@ -149,8 +150,12 @@ it('保存周报图表组后重新载入，显示新增日期和历史修订，�
     const comparison = first.get('[aria-label="多指标对比"]');
     await comparison.get('input[aria-label="图表组名称"]').setValue('铜周报');
     await comparison.get('form').trigger('submit');
-    expect(JSON.parse(localStorage.getItem('research.weekly-chart-groups.1'))[0].series.map(item => item.indicator))
-      .toEqual(['铜现货价', '铜库存']);
+    await flushPromises();
+    const creation = api.mock.calls.find(([path,data]) => path === 'weekly-boards' && data)[1];
+    expect(creation.shared).toBe(false);
+    expect(creation.series.map(item => item.indicator)).toEqual(['铜现货价', '铜库存']);
+    // Keep covering the legacy browser-only board during migration.
+    localStorage.setItem('research.weekly-chart-groups.1',JSON.stringify([creation]));
   } finally { first.unmount(); }
   week = 1;
   const [saved] = JSON.parse(localStorage.getItem('research.weekly-chart-groups.1'));
@@ -159,7 +164,7 @@ it('保存周报图表组后重新载入，显示新增日期和历史修订，�
   const second = mountView(WeeklyChartsView);
   try {
     await flushPromises();
-    await button(second,'取数并预览').trigger('click');
+    await button(second,'读取已入库数据').trigger('click');
     await flushPromises();
     const preview = second.get('[aria-label="换周更新预览"]');
     expect(preview.text()).toContain('有更新');
@@ -184,9 +189,109 @@ it('保存周报图表组后重新载入，显示新增日期和历史修订，�
     expect(preview.text()).not.toContain('100 → 102');
     expect(anomalyCitation.props('snapshots')).toEqual([]);
     missing = true;
-    await button(second,'取数并预览').trigger('click');
+    await button(second,'读取已入库数据').trigger('click');
     await flushPromises();
     expect(second.get('[aria-label="换周更新预览"]').text()).toContain('指标已不在目录中');
     expect(second.findComponent({ name:'ResearchSnapshotCitation' }).props('snapshots')).toEqual([]);
   } finally { second.unmount(); }
+});
+
+function remoteBoardFixture() {
+  const series = ['铜库存','铜仓单'].map(indicator => ({source:'待核验来源',indicator,unit:'吨'}));
+  const baseline = {range:['2026-11-01','2026-11-27'],series:series.map(item => ({key:JSON.stringify([item.source,item.indicator,item.unit]),samples:[['2026-11-27',100]]}))};
+  const board = {id:'remote-board',name:'服务端铜周报',revision:1,can_edit:true,lookback:30,series,baseline,rules:{},layout:'overlay',formula:''};
+  const receipt = {id:61,board_id:board.id,name:board.name,revision:1,executed_at:'2026-11-28T01:00:00+00:00',range:['2026-10-30','2026-11-28'],settings:{...board},formula:'',computed:[],series:series.map(item => ({...item,samples:[['2026-11-27',100],['2026-11-28',110]],hits:[],count:2,latest:'2026-11-28',missing:0,revised:0,conflicts:0,data_nature:'unverified',ingestion_labels:['人工导入']}))};
+  return {board,receipt};
+}
+
+it('服务端回执锁定图表范围，配置更新后旧结果与引用一并失效', async () => {
+  const {board,receipt} = remoteBoardFixture();
+  api.mockImplementation(async (path,body) => {
+    if (path === 'weekly-boards') return body ? {...body,revision:2} : {items:[board]};
+    if (path === 'weekly-boards/run') return receipt;
+    throw new Error('不应重新查询单指标：' + path);
+  });
+  const wrapper = mountView(WeeklyChartsView);
+  try {
+    await flushPromises();
+    await button(wrapper,'读取已入库数据').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[aria-label="多指标对比"]').text()).toContain('固定回执快照 #61');
+    expect(wrapper.findAllComponents({name:'ElDatePicker'})).toHaveLength(0);
+    expect(wrapper.text()).not.toContain('区间末日无观测');
+    expect(wrapper.get('[aria-label="异常与缺项"]').text()).toContain('完整率：未知');
+    const citation = wrapper.findComponent({name:'ResearchSnapshotCitation'});
+    expect(citation.props('snapshots')[0].summary.join(' ')).toContain('固定回执：#61');
+    expect(citation.props('snapshots')[0].summary.join(' ')).toContain('未核验');
+    await wrapper.get('select').setValue('individual');
+    await flushPromises();
+    expect(wrapper.text()).toContain('配置已更新，请重新读取');
+    expect(wrapper.find('[aria-label="多指标对比"]').exists()).toBe(false);
+    expect(wrapper.find('[aria-label="异常与缺项"]').exists()).toBe(false);
+    expect(api.mock.calls.some(([path]) => path.startsWith('data/series'))).toBe(false);
+  } finally { wrapper.unmount(); }
+});
+
+it('历史支持筛选分页与重置，查询失败不保留上次列表', async () => {
+  const {board,receipt} = remoteBoardFixture();
+  let fail = false;
+  api.mockImplementation(async path => {
+    if (path === 'weekly-boards') return {items:[board]};
+    if (path.startsWith('weekly-boards/runs?')) {
+      if (fail) throw new Error('历史读取失败');
+      return {items:Array.from({length:10},(_,i) => ({...receipt,id:100-i})),total:25};
+    }
+    return {};
+  });
+  const wrapper = mountView(WeeklyChartsView);
+  try {
+    await flushPromises();
+    await button(wrapper,'查询历史记录').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[aria-label="取数历史"]').text()).toContain('共 25 条');
+    await button(wrapper,'下一页').trigger('click');
+    await flushPromises();
+    expect(api.mock.calls.at(-1)[0]).toContain('offset=10');
+    wrapper.findAllComponents({name:'ElSelect'}).at(-1).vm.$emit('update:modelValue',board.id);
+    wrapper.findComponent({name:'ElDatePicker'}).vm.$emit('update:modelValue',['2026-11-01','2026-11-28']);
+    await wrapper.get('[aria-label="取数历史"] form').trigger('submit');
+    await flushPromises();
+    expect(api.mock.calls.at(-1)[0]).toContain('board_id=remote-board');
+    expect(api.mock.calls.at(-1)[0]).toContain('start_date=2026-11-01');
+    expect(api.mock.calls.at(-1)[0]).toContain('offset=0');
+    fail = true;
+    await button(wrapper,'重置').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[aria-label="取数历史"]').text()).toContain('历史读取失败');
+    expect(wrapper.findAll('.history-list li')).toHaveLength(0);
+  } finally { wrapper.unmount(); }
+});
+
+it('历史链接按回执编号读取，使用冻结名称和配置且不允许重查日期', async () => {
+  const {board,receipt} = remoteBoardFixture();
+  receipt.name = '旧名称';
+  receipt.settings.layout = 'individual';
+  route.query = {group:board.id,run:'61'};
+  api.mockImplementation(async path => path === 'weekly-boards' ? {items:[board]} : {items:[receipt],total:1});
+  const wrapper = mountView(WeeklyChartsView);
+  try {
+    await flushPromises();
+    expect(api).toHaveBeenCalledWith('weekly-boards/runs?run_id=61');
+    expect(wrapper.get('.receipt-header').text()).toContain('历史回执 · 只读快照');
+    expect(wrapper.get('[aria-label="多指标对比"]').text()).toContain('旧名称');
+    expect(wrapper.get('[aria-label="多指标对比"]').findAllComponents({name:'ElDatePicker'})).toHaveLength(0);
+    expect(button(wrapper,'保存本期为下次基准')).toBeUndefined();
+  } finally { wrapper.unmount(); }
+});
+
+
+it('从品种研究进入指标查询时保留品种筛选', async () => {
+  route.query = {commodity:'铜'};
+  api.mockImplementation(async path => path.startsWith('data/indicators') ? {sources,indicators} : {points:[],stats:{}});
+  const wrapper = mountView(IndicatorView);
+  try {
+    await flushPromises();
+    expect(api).toHaveBeenCalledWith('data/indicators?commodity=%E9%93%9C');
+    expect(wrapper.findAllComponents({name:'ElSelect'})[1].props('modelValue')).toBe('铜');
+  } finally { wrapper.unmount(); }
 });

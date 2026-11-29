@@ -16,7 +16,7 @@ const routes = [
       { path: 'agent', name: 'agent', component: () => import('../views/AgentChatView.vue'), meta: { title: 'AI 问答' } },
       { path: 'research', name: 'commodityResearch', component: () => import('../views/CommodityResearchView.vue'), meta: { title: '品种研究' } },
       { path: 'research/calendar', name: 'researchCalendar', component: () => import('../views/ResearchCalendarView.vue'), meta: { title: '研究日历' } },
-      { path: 'research/weekly-charts', name: 'weeklyCharts', component: () => import('../views/WeeklyChartsView.vue'), meta: { title: '周报图表组' } },
+      { path: 'research/weekly-charts', name: 'weeklyCharts', component: () => import('../views/WeeklyChartsView.vue'), meta: { title: '周报看板' } },
       { path: 'research/basket', name: 'researchBasket', component: () => import('../views/ResearchBasketView.vue'), meta: { title: '研报素材篮' } },
       { path: 'research/copper', name: 'copperResearch', redirect: { name: 'commodityResearch', query: { commodity: '铜' } } },
       { path: 'reports', name: 'reports', component: () => import('../views/ReportListView.vue'), meta: { title: '研报中心' } },

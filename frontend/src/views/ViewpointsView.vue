@@ -202,11 +202,13 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PageContainer from '../components/PageContainer.vue';
 import { api } from '../api';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { commodities, user } from '../store/session';
 
 const router = useRouter();
-const activeTab = ref('candidates');
+const route = useRoute();
+let openedRoutePoint = false;
+const activeTab = ref(['records','results'].includes(route.query.tab) ? route.query.tab : 'candidates');
 const dateText=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const endDay=new Date(),startDay=new Date();startDay.setDate(startDay.getDate()-29);
 const publicationRange=ref([dateText(startDay),dateText(endDay)]);
@@ -335,6 +337,8 @@ async function load() {
   try {
     const [listRes, statsRes, candidateRes, rulesRes] = await Promise.all([api('viewpoints'), api('viewpoints/stats'), api('viewpoints/candidates'+(publicationRange.value?.length===2 ? `?start_date=${publicationRange.value[0]}&end_date=${publicationRange.value[1]}` : '')), api('viewpoints/rules')]);
     items.value = listRes.items || [];
+    const requestedPoint = items.value.find(item => String(item.id) === route.query.point);
+    if (requestedPoint && !openedRoutePoint) { openedRoutePoint = true; showDetail(requestedPoint); }
     stats.value = statsRes;
     candidates.value = candidateRes.items || []; selectedCandidates.value = [];
     ruleSet.value = rulesRes.items || []; ruleDraft.revision = rulesRes.revision || 0; ruleDraft.items = JSON.parse(JSON.stringify(ruleSet.value));

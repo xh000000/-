@@ -239,6 +239,26 @@ class SupplyBalance(Base, MappingMixin):
     content: Mapped[str] = mapped_column(big_text())
 
 
+class WeeklyBoard(Base, MappingMixin):
+    __tablename__ = 'weekly_boards'
+    id: Mapped[str] = mapped_column(String(60), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(Integer, index=True)
+    shared_department: Mapped[int | None] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    content: Mapped[str] = mapped_column(big_text())
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class WeeklyBoardRun(Base, MappingMixin):
+    __tablename__ = 'weekly_board_runs'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    board_id: Mapped[str] = mapped_column(String(60), index=True)
+    actor_id: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer)
+    executed_at: Mapped[str] = mapped_column(String(32))
+    content: Mapped[str] = mapped_column(big_text())
+
+
 class ResearchTemplate(Base, MappingMixin):
     __tablename__ = 'research_templates'
     __table_args__ = (UniqueConstraint('owner_id', 'commodity_id', 'name_key', name='uq_research_template_name'),)

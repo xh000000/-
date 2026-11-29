@@ -12,7 +12,19 @@
       <label>对比日期 <input v-model="baseline" type="date" :max="date || today"></label>
       <el-button native-type="submit" type="primary" :loading="loading" :disabled="!exchange || !date">查询官方排名</el-button>
     </form>
-    <p class="caption">上期所、上期能源、郑商所、中金所已接入。大商所、广期所暂未接入。指定同一合约比较排名；「日增减」取自交易所，相对上一交易日。</p>
+    <p class="caption">指定同一合约比较排名；「日增减」取自交易所，相对上一交易日。</p>
+    <details @toggle="openCoverage">
+      <summary>查看交易所接入情况</summary>
+      <p v-if="coverageError" role="alert">{{ coverageError }}</p>
+      <p v-else-if="!coverage.length" class="caption">正在读取交易所来源…</p>
+      <ul v-else>
+        <li v-for="item in coverage" :key="item.code">
+          <a :href="item.url" target="_blank" rel="noopener noreferrer">{{ item.name }}</a>
+          {{ item.connected ? '已配置官方查询' : '暂未接入' }}
+        </li>
+      </ul>
+      <p class="caption">配置状态仅表示系统具备查询入口，实际结果以所选日期的排名和行情文件为准。</p>
+    </details>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="current">
       <p v-for="entry in [current, prior].filter(Boolean)" :key="entry.date" class="caption">
@@ -73,6 +85,16 @@ function precedingWeekday(day) {
 }
 const exchange = ref(declaredExchange.value), date = ref(precedingWeekday(props.today));
 const baseline = ref(precedingWeekday(date.value)), symbol = ref(''), side = ref('long');
+const coverage = ref([]), coverageError = ref('');
+async function openCoverage(event) {
+  if (!event.target.open || coverage.value.length) return;
+  coverageError.value = '';
+  try {
+    coverage.value = (await api('member-positions/sources')).sources || [];
+  } catch (err) {
+    coverageError.value = err.message || '无法读取接入情况';
+  }
+}
 const current = ref(null), prior = ref(null), loading = ref(false), error = ref('');
 const contracts = computed(() => current.value?.contracts || []);
 const selected = computed(() => contracts.value.find(item => item.symbol === symbol.value));

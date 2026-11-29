@@ -26,6 +26,7 @@ import { editableReportTargets, stageAnalysis, stageAnalysisBatch, stageResearch
 
 const props = defineProps({ label: { type: String, default: '引用到研报' }, snapshot: Object, snapshots: Array, materials: Array, actionReference:Object,
   preferredReportId: [Number, String], preferredSectionId: String });
+const emit = defineEmits(['target']);
 const requestedCount = computed(() => props.materials?.length || props.snapshots?.length || Number(Boolean(props.snapshot)));
 const ready = computed(() => requestedCount.value > 0);
 const router = useRouter();
@@ -55,6 +56,7 @@ async function cite() {
     } else {
       stageAnalysis(reportId.value, sectionId.value, props.snapshot);
     }
+    emit('target', {reportId:reportId.value,sectionId:sectionId.value});
     await router.push({ name: 'editor', params: { id: reportId.value }, query: { analysis: '1' } });
   } catch (error) {
     ElMessage.error(error.message || '无法打开研报编辑器');

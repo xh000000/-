@@ -110,6 +110,11 @@
                 </span>
               </div>
               <div v-if="m.content" class="agent-bubble" v-html="render(m.content)"></div>
+              <div v-if="m.boards?.length" class="agent-action-list">
+                <p>打开研究看板后，点击「取数并预览」核对变化，再选取研报素材。</p>
+                <router-link v-for="board in m.boards" :key="board.id"
+                  :to="{name:'weeklyCharts', query:{group:board.id}}">{{ board.name }}</router-link>
+              </div>
               <div v-if="m.actions?.length" class="agent-action-list" aria-label="操作确认">
                 <strong>操作确认</strong>
                 <AgentActionCard v-for="(proposal, index) in m.actions" :key="index"
@@ -161,6 +166,7 @@ import { actionNames, actionStates, actionRecords, clearActions, registerAction,
 
 const TOOL_LABELS = {
   prepare_system_action: '准备系统操作',
+  find_weekly_boards: '查找研究看板',
   list_reports: '检索研报',
   get_report: '读取研报',
   search_indicators: '检索指标',
@@ -176,6 +182,7 @@ const suggestions = [
   { label:'新建草稿', writer:true, prompt:'帮我新建一篇铜周报草稿', icon:DocumentAdd },
   { label:'同步数据', writer:true, prompt:'帮我同步同花顺数据', icon:Refresh },
   { label:'提取观点', writer:true, prompt:'提取最近一周已发布研报的候选观点', icon:Tickets },
+  { label:'更新周报', writer:true, prompt:'帮我打开铜周报看板，准备更新本周研报', icon:Tickets },
   { label:'插入素材', prompt:'把素材篮里的内容插入《铜周报》', icon:FolderOpened },
 ];
 
@@ -356,10 +363,18 @@ async function ensureThread(title) {
   return created.id;
 }
 
+function workflowContext(tid) {
+  const records = [...actionRecords(user.value.id, tid)].reverse();
+  const run = records.find(item => item.action === 'run_weekly_board' && item.status === 'saved');
+  const target = records.find(item => item.reportId && ['saved','staged'].includes(item.status));
+  return {run_id:Number(run?.route?.query?.run) || null,
+    report_id:target?.reportId || null, section_id:target?.sectionId || ''};
+}
+
 async function send() {
   const text = input.value.trim();
   if (!text || streaming.value || readingThread.value || !status.value?.configured) return;
-  const reply = reactive({ role: 'assistant', content: '', tools: [], actions: [], error: '', streaming: true });
+  const reply = reactive({ role: 'assistant', content: '', tools: [], actions: [], boards: [], error: '', streaming: true });
   messages.value.push({ role: 'user', content: text });
   input.value = '';
   messages.value.push(reply);
@@ -372,7 +387,7 @@ async function send() {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ thread_id: tid, message: text }),
+      body: JSON.stringify({ thread_id: tid, message: text, workflow_context:workflowContext(tid) }),
       signal: controller.signal,
     });
     if (!res.ok || !res.body) {
@@ -406,11 +421,17 @@ async function send() {
             const tool = [...reply.tools].reverse().find(item => item.name === event.name && !item.output);
             if (tool) tool.output = event.output;
             recordCandidateResult(user.value.id, tid, event.name, event.output);
+            if (event.name === 'find_weekly_boards') {
+              try {
+                const { boards } = JSON.parse(event.output);
+                if (Array.isArray(boards)) reply.boards = boards.filter(board => typeof board.id === 'string' && typeof board.name === 'string');
+              } catch { /* 无可核对的工具结果时不展示链接 */ }
+            }
             if (event.name === 'prepare_system_action') {
               try {
                 const proposal = JSON.parse(event.output);
                 if (proposal.status === 'awaiting_confirmation' && proposal.parameters &&
-                    ['create_draft','sync_source','extract_viewpoints','insert_basket','report_transition'].includes(proposal.action) &&
+                    ['create_draft','sync_source','extract_viewpoints','insert_basket','report_transition','run_weekly_board'].includes(proposal.action) &&
                     !reply.actions.some(item => item.action === proposal.action && JSON.stringify(item.parameters) === JSON.stringify(proposal.parameters))) {
                   reply.actions.push({ ...proposal, reference:registerAction(user.value.id, tid, proposal) });
                 }

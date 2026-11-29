@@ -3,7 +3,7 @@
     <PageContainer title="指标查询">
       <template #actions>
       <ResearchBasket />
-        <el-button @click="router.push({ name: 'weeklyCharts' })">周报图表组</el-button>
+        <el-button @click="router.push({ name: 'weeklyCharts' })">周报看板</el-button>
         <el-button @click="router.push({ name: 'data' })">去数据源管理</el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
@@ -245,7 +245,7 @@ const GRADIENT_ID = 'ind-area-gradient';
 
 const route = useRoute(), router = useRouter();
 const indicators = ref([]);
-const commodityName = ref('');
+const commodityName = ref(typeof route.query.commodity === 'string' ? route.query.commodity : '');
 const metric = ref('');
 const topic = ref('all');
 const commodityOptions = computed(() => {
@@ -264,14 +264,19 @@ const analysisVisible = ref(false);
 const detailTab = ref('trend');
 const pointDate = ref('');
 const comparison = ref([]);
-const { weeklyGroups, writeWeekly } = useWeeklyChartStorage();
-function saveWeekly(group) {
+const { weeklyGroups } = useWeeklyChartStorage();
+const savingWeekly = ref(false);
+async function saveWeekly(group) {
+  if (savingWeekly.value) return;
   if (weeklyGroups.value.some(item => item.name === group.name)) return ElMessage.warning('已有同名图表组');
   const entry = { ...group, id: crypto.randomUUID() };
-  if (writeWeekly([...weeklyGroups.value, entry])) {
+  savingWeekly.value = true;
+  try {
+    await api('weekly-boards', { ...entry, shared:false });
     ElMessage.success('已保存图表组和本期数据基准');
     router.push({ name: 'weeklyCharts', query: { group: entry.id } });
-  }
+  } catch(error) { ElMessage.error(error.message || '看板保存失败'); }
+  finally { savingWeekly.value = false; }
 }
 
 function toggleComparison(item, checked) {
@@ -436,6 +441,7 @@ watch(commodityName, () => {
   range.value = null;
   load();
 });
+watch(() => route.query.commodity, value => { commodityName.value = typeof value === 'string' ? value : ''; });
 watch(() => route.query.source, value => { selectedSources.value = typeof value === 'string' && value ? [value] : []; });
 
 function setQuickRange(days) {

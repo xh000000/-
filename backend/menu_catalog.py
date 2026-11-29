@@ -121,6 +121,7 @@ def ensure(session, at='') -> None:
     _migrate_legacy(session)
     if session.get(SchemaFlag, NAVIGATION_FLAG):
         _ensure_library_entry(session, at)
+        _rename_weekly_board(session, at)
         return
     # Existing installations have already seeded their menu trees.
     group = session.execute(select(Menu).where(Menu.key == 'group:研报管理')).scalar_one_or_none()
@@ -134,6 +135,16 @@ def ensure(session, at='') -> None:
         session.flush()
     _organize_navigation(session, at, fresh)
     _ensure_library_entry(session, at, fresh)
+    _rename_weekly_board(session, at, fresh)
+
+
+def _rename_weekly_board(session, at, fresh=False):
+    row = session.scalar(select(Menu).where(Menu.key == '/research/weekly-charts'))
+    if row and row.label == '周报图表组':
+        row.label, row.updated = '周报看板', at
+        if not fresh:
+            _bump(session, at)
+        session.flush()
 
 
 def _ensure_library_entry(session, at, fresh=False):

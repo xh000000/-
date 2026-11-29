@@ -30,6 +30,7 @@ REPORT_PERMISSIONS = {'研报中心', '审核中心'}
 TOOL_PERMISSIONS = {
     'list_reports': REPORT_PERMISSIONS, 'get_report': REPORT_PERMISSIONS,
     'search_indicators': {'数据中心'}, 'query_indicator': {'数据中心'},
+    'find_weekly_boards': {'数据中心'},
     'list_commodities': {'数据中心', '研报中心'},
     'search_library': set(LIBRARY_PERMISSIONS.values()),
     'save_chapter_draft': {'研报中心'}, 'generate_report_with_skill': {'研报中心'},
@@ -37,7 +38,7 @@ TOOL_PERMISSIONS = {
 }
 ACTION_PERMISSIONS = {
     'create_draft': {'研报中心'}, 'sync_source': {'数据中心'}, 'extract_viewpoints': {'研报中心'},
-    'insert_basket': {'研报中心'}, 'report_transition': REPORT_PERMISSIONS,
+    'insert_basket': {'研报中心'}, 'report_transition': REPORT_PERMISSIONS, 'run_weekly_board': {'数据中心'},
 }
 
 
@@ -305,11 +306,11 @@ def _generate_report_with_skill(user):
 
 
 def _prepare_system_action(user):
-    def run(action: Literal['create_draft', 'sync_source', 'extract_viewpoints', 'insert_basket', 'report_transition'],
+    def run(action: Literal['create_draft', 'sync_source', 'extract_viewpoints', 'insert_basket', 'report_transition', 'run_weekly_board'],
             title: str = '', commodity: str = '', category: str = '', author: str = '',
             source: str = '', start_date: str = '', end_date: str = '',
             method: Literal['rule', 'ai'] = 'rule', report_id: int = 0, section_id: str = '',
-            report_date: str = '', transition: Literal['', '提交', '通过', '退回', '发布'] = '') -> str:
+            report_date: str = '', board_id: str = '', transition: Literal['', '提交', '通过', '退回', '发布'] = '') -> str:
         """生成用户确认卡。该工具只准备操作参数，实际执行由用户点击确认触发。"""
         if action in ('create_draft', 'sync_source', 'extract_viewpoints') and user['role'] not in ('admin', 'researcher'):
             return json.dumps({'error': '当前账号无权执行此操作'}, ensure_ascii=False)
@@ -319,6 +320,11 @@ def _prepare_system_action(user):
             account = current_account(s, user)
             if not account or not has_access(s, account, ACTION_PERMISSIONS[action]):
                 return _dump({'error': '当前账号无权执行此操作'})
+            if action == 'run_weekly_board':
+                from weekly_boards import visible
+                board = next((row for row in visible(s,account) if row.id == board_id),None)
+                if not board:
+                    return _dump({'error':'请先查找并确定有权访问的图表组'})
             if action == 'report_transition':
                 query = select(Report).where(Report.deleted == 0)
                 if report_id > 0:
@@ -339,16 +345,33 @@ def _prepare_system_action(user):
             'sync_source': {'source': source[:100]},
             'extract_viewpoints': {'start_date': start_date[:10], 'end_date': end_date[:10], 'method': method},
             'insert_basket': {'report_id': report_id, 'title': title[:120], 'section_id': section_id[:100]},
+            'run_weekly_board': {'board_id':board_id},
             'report_transition': {'report_id': report_id, 'title': title[:120], 'transition': transition},
         }
         return json.dumps({'action': action, 'parameters': fields[action], 'status': 'awaiting_confirmation'}, ensure_ascii=False)
     return run
 
 
+def _find_weekly_boards(user):
+    def run(keyword: str = '') -> str:
+        """查找本人和同部门已共享的服务端周报图表组，仅返回访问入口。"""
+        from weekly_boards import visible
+        with SessionFactory() as session:
+            account = current_account(session, user)
+            if not account or not has_access(session, account, {'数据中心'}):
+                return _dump({'error':'当前账号没有看板访问权限'})
+            keyword_filter = keyword.strip().casefold()
+            matches = [row for row in visible(session, account) if keyword_filter in row.name.casefold()]
+            return json.dumps({'boards':[{'id':row.id,'name':row.name} for row in matches[:4]],
+                               'count':len(matches)}, ensure_ascii=False)
+    return run
+
+
 def _registry(user) -> list[tuple[str, str, object]]:
     """(工具名, 描述, 执行函数)。描述就是给模型看的说明书，要写清何时该用。"""
     return [
-        ('prepare_system_action', '用户明确要求实际操作时生成确认卡：create_draft 新建研报草稿、sync_source 立即同步已配置数据源、extract_viewpoints 按发布日期提取候选观点、insert_basket 把当前标签页的素材插入研报、report_transition 为指定研报准备提交、通过、退回或发布的确认卡（transition 必须填实际要求的动作）。仅传用户提供的参数；日期用 YYYY-MM-DD；缺少的字段留空由用户确认。', _prepare_system_action(user)),
+        ('prepare_system_action', '用户明确要求实际操作时生成确认卡：create_draft 新建研报草稿、sync_source 立即同步已配置数据源、extract_viewpoints 按发布日期提取候选观点、insert_basket 把当前标签页的素材插入研报、report_transition 为指定研报准备提交、通过、退回或发布的确认卡（transition 必须填实际要求的动作）、run_weekly_board 为明确选定的服务端看板准备取数确认卡（board_id 来自 find_weekly_boards）。仅传用户提供的参数；日期用 YYYY-MM-DD；缺少的字段留空由用户确认。', _prepare_system_action(user)),
+        ('find_weekly_boards', '用户想更新周报或打开看板时查找服务端图表组，返回入口。请用最短的品种或看板关键词查找。此工具不取数、不更新数据，也不写研报。', _find_weekly_boards(user)),
         ('list_report_skills', '发现平台内置和自定义的研报写作 Skill', _list_report_skills(user)),
         ('load_report_skill', '按ID加载已启用的 SKILL.md 方法和版本', _load_report_skill(user)),
         ('generate_report_with_skill', '对已有本人草稿调用 Skill 生成候选任务，待用户在编辑器核对保存', _generate_report_with_skill(user)),

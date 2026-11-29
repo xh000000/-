@@ -168,6 +168,12 @@ def normalize(code, ranked, quotes, digits='4'):
     return sorted(contracts.values(), key=lambda row: row['symbol'])
 
 
+@router.get('/sources')
+def sources(request: Request, session=Depends(get_session)):
+    account(request, session)
+    return {'sources': source_catalog()}
+
+
 @router.get('')
 def members(request: Request, commodity_id: int, exchange: str, date: str, session=Depends(get_session)):
     account(request, session)

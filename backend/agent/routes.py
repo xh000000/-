@@ -97,6 +97,10 @@ async def post_chat(request: Request, session: Session = Depends(get_session)):
         import app as platform
         raise platform.ApiError(400, '对话内容过长（最多 2 万字符）')
     thread_id = str(data.get('thread_id') or '')
+    context = data.get('workflow_context')
+    if isinstance(context, dict) and service.own_thread(session,user,thread_id):
+        from weekly_boards import assistant_context
+        message += assistant_context(session,user,context)
 
     def events():
         for event in service.run_stream(session, user, thread_id, message):

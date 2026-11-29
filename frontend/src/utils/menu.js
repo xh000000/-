@@ -9,7 +9,7 @@ export const MENU = [
   { label: '投研分析', icon: TrendCharts, children: [
     { label: '品种研究', path: '/research' },
     { label: '研究日历', path: '/research/calendar' },
-    { label: '周报图表组', path: '/research/weekly-charts' },
+    { label: '周报看板', path: '/research/weekly-charts' },
   ] },
   { label: '研报管理', icon: Document, children: [
     { label: '研报中心', path: '/reports' },

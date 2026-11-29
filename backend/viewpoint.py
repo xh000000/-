@@ -164,8 +164,10 @@ def list_viewpoints(request: Request, session: Session = Depends(get_session)):
         query = query.where(Viewpoint.commodity == commodity)
         if request.query_params.get('include_history') != '1':
             query = query.where(Viewpoint.status == '在途')
-    else:
+    elif request.query_params.get('read_only') != '1':
         settle_due(session)
+    if request.query_params.get('mine') == '1':
+        query = query.where(Viewpoint.user_id == user['id'])
     rows = session.execute(query).scalars().all()
     import manual_engine
     from db import Report

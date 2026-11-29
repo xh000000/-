@@ -8,12 +8,12 @@
     </div>
     <div class="compare-controls">
       <el-tag v-for="(item, index) in items" :key="index" :closable="!weeklyGroup" @close="$emit('remove', item)">
-        {{ item.indicator }} · {{ item.source }}{{ isSampleSource(item.source) ? '（模拟／样例）' : '' }}{{ item.unit ? ' · ' + item.unit : '' }}
+        {{ item.indicator }} · {{ item.source }}{{ (item.data_nature === 'sample' || isSampleSource(item.source)) ? '（模拟／样例）' : '' }}{{ item.unit ? ' · ' + item.unit : '' }}
       </el-tag>
     </div>
     <p v-if="items.length < 2" class="caption">再勾选至少一个指标即可对比。</p>
     <template v-else>
-      <div class="compare-controls">
+      <div v-if="!runReceipt" class="compare-controls">
         <el-date-picker v-model="customRange" type="daterange" value-format="YYYY-MM-DD"
           start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" unlink-panels />
         <el-button v-for="days in chartLookbacks" :key="days" size="small"
@@ -21,6 +21,7 @@
           @click="customRange = null; lookback = days">近 {{ days }} 天</el-button>
         <span class="caption">{{ dateRange.join(' 至 ') }}{{ customRange ? '' : '（截至所选指标最新日期）' }}</span>
       </div>
+      <p v-if="runReceipt" class="caption" role="status">固定回执快照 #{{ runReceipt.id }} · {{ runReceipt.range.join(' 至 ') }}。图表、异常和引用均使用本次快照；重新读取请使用页面的「读取已入库数据」。</p>
       <form v-if="!weeklyGroup" class="compare-controls" @submit.prevent="saveWeekly">
         <input v-model.trim="weeklyName" maxlength="60" aria-label="图表组名称" placeholder="例如：铜周报">
         <el-button native-type="submit" :disabled="!weeklyName || !baseline || !!customRange">保存为周报图表组</el-button>
@@ -33,10 +34,10 @@
           <section v-if="weeklyGroup && preview.length" class="weekly-preview" aria-label="换周更新预览">
             <div class="compare-controls">
               <h4>换周更新预览</h4>
-              <el-button :disabled="!baseline || !!customRange || lookback !== weeklyGroup.lookback"
+              <el-button v-if="weeklyGroup.can_edit !== false" :disabled="!baseline || !!customRange || lookback !== weeklyGroup.lookback"
                 @click="$emit('update-weekly', baseline)">保存本期为下次基准</el-button>
             </div>
-            <p class="caption">上期基准 {{ weeklyGroup.baseline.range.join(' 至 ') }}。仅比较重叠日期的历史数值；距今超过 7 天仅作时效提示。</p>
+            <p class="caption">上期基准 {{ weeklyGroup.baseline.range.join(' 至 ') }}。仅比较重叠日期的历史数值。未配置发布频率，无法据此判定应更新日期或整体完整率。</p>
             <table>
               <thead><tr><th>指标／来源</th><th>基准最新日期</th><th>当前最新日期</th><th>变化</th></tr></thead>
               <tbody>
@@ -60,8 +61,9 @@
               <ResearchSnapshotCitation label="引用异动到研报" :snapshots="anomalySnapshots" />
             </div>
             <p class="caption">检查基准之后新增的观测，与同指标上一有效观测比较。区间规则只记录从阈值边界内越界的观测，前值为零时跳过百分比规则。</p>
+            <p class="caption">本次检查 {{ result.length }} 条指标 · 命中 {{ anomalyRows.length }} 项 · {{ result.filter(item => item.error).length }} 条指标缺项或读取失败</p>
             <p v-if="anomalyUnavailable.length" class="caption">无法检查：{{ anomalyUnavailable.join('、') }}（取数失败、缺少基准或连续观测不足）</p>
-            <details>
+            <details v-if="weeklyGroup.can_edit !== false">
               <summary>设置异动规则</summary>
               <form @submit.prevent="saveRules">
                 <table>
@@ -122,7 +124,7 @@
               <td>{{ item.error || item.samples.length + ' 个观测日' }}{{ item.conflicts ? ' · 排除 ' + item.conflicts + ' 个冲突日' : '' }}</td>
             </tr></tbody>
           </table>
-          <el-button v-if="result.some(item => item.failed)" link type="primary" @click="retry++">重试取数</el-button>
+          <el-button v-if="!runReceipt && result.some(item => item.failed)" link type="primary" @click="retry++">重试取数</el-button>
         </template>
       </div>
     </template>
@@ -138,7 +140,7 @@ import { dailyValues } from '../utils/indicatorAnalysis';
 import AddToResearchBasket from './AddToResearchBasket.vue';
 import ResearchSnapshotCitation from './ResearchSnapshotCitation.vue';
 
-const props = defineProps({ items: { type: Array, required: true }, weeklyGroup: Object });
+const props = defineProps({ items: { type: Array, required: true }, weeklyGroup: Object, runReceipt:Object });
 const emit = defineEmits(['remove', 'clear', 'save-weekly', 'update-weekly', 'update-rules']);
 const colors = ['#2676cb', '#bc5322', '#16816c', '#8356c7'];
 const customRange = ref(null), lookback = ref(props.weeklyGroup?.lookback || 90), retry = ref(0);
@@ -169,6 +171,7 @@ const result = ref([]), activeDate = ref(''), loading = ref(false);
 const format = value => value === undefined ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: 6 });
 const dayMs = 86_400_000;
 const dateRange = computed(() => {
+  if (props.runReceipt) return props.runReceipt.range;
   if (customRange.value?.length === 2) return customRange.value;
   const end = props.items.map(item => Date.parse(String(item.last_date || '').slice(0, 10)))
     .filter(Number.isFinite).reduce((latest, date) => Math.max(latest, date), -Infinity);
@@ -206,7 +209,10 @@ watch([() => props.items, dateRange, retry], async ([items, [start, end]], _, on
   activeDate.value = '';
   loading.value = items.length >= 2 && !rangeError.value;
   if (!loading.value) return;
-  const rows = await Promise.all(items.map((item, index) => loadSeries(item, index, start, end)));
+  const rows = props.runReceipt && start === props.runReceipt.range[0] && end === props.runReceipt.range[1]
+    ? items.map((item,index) => ({...item,index,color:colors[index],values:new Map(item.samples),
+        error:item.error || (item.samples.length ? '' : '区间内无有效观测'),failed:Boolean(item.error)}))
+    : await Promise.all(items.map((item, index) => loadSeries(item, index, start, end)));
   if (cancelled) return;
   result.value = rows;
   activeDate.value = dates.value.at(-1) || '';
@@ -230,7 +236,7 @@ function pickDate(event) {
 const groups = computed(() => {
   const grouped = new Map();
   for (const item of result.value.filter(item => item.samples.length)) {
-    const key = item.unit ? 'unit:' + item.unit : 'series:' + item.index;
+    const key = item.unit && props.weeklyGroup?.layout !== 'individual' ? 'unit:' + item.unit : 'series:' + item.index;
     if (!grouped.has(key)) grouped.set(key, { key, label: item.unit || '未标注单位 · ' + item.indicator, series: [] });
     grouped.get(key).series.push(item);
   }
@@ -270,7 +276,9 @@ const anomalySnapshots = computed(() => anomalyGroups.value.map(({ item, hits })
   title: ('本期异动 · ' + item.indicator).slice(0, 100),
   summary: [
     '周报图表组 · ' + props.weeklyGroup.name,
-    '来源：' + item.source + (isSampleSource(item.source) ? '（模拟／样例）' : '') + ' · 单位：' + (item.unit || '未标注'),
+    '来源：' + item.source + ((item.data_nature === 'sample' || isSampleSource(item.source)) ? '（模拟／样例）' : '') + ' · 单位：' + (item.unit || '未标注'),
+    ...(props.runReceipt ? ['固定回执：#' + props.runReceipt.id + ' · 读取时间：' + props.runReceipt.executed_at] : []),
+    '数据性质：' + (item.data_nature === 'sample' || isSampleSource(item.source) ? '模拟／样例' : '未核验'),
     '比较基准：' + priorSeries.value.get(chartSeriesKey(item)).samples.at(-1)[0] + ' · 命中 ' + hits.length + ' 条，明细最多显示最近 40 条。',
   ],
   samples: hits.slice().reverse().map(hit => [hit.day, hit.value]),
@@ -293,7 +301,9 @@ const snapshots = computed(() => {
     title: item.indicator.slice(0, 100),
     summary: [
       (props.weeklyGroup ? '周报图表组 · ' + props.weeklyGroup.name : '多指标对比') + ' · ' + dateRange.value.join(' 至 '),
-      '指标：' + item.indicator + ' · 来源：' + item.source + (isSampleSource(item.source) ? '（模拟／样例）' : '') + ' · 单位：' + (item.unit || '未标注'),
+      '指标：' + item.indicator + ' · 来源：' + item.source + ((item.data_nature === 'sample' || isSampleSource(item.source)) ? '（模拟／样例）' : '') + ' · 单位：' + (item.unit || '未标注'),
+      ...(props.runReceipt ? ['固定回执：#' + props.runReceipt.id + ' · 读取时间：' + props.runReceipt.executed_at] : []),
+      '数据性质：' + (item.data_nature === 'sample' || isSampleSource(item.source) ? '模拟／样例' : '未核验，不等同于官方认证数据'),
       '有效观测日：' + item.samples.length + ' · 同日冲突排除：' + item.conflicts + ' · 缺失值未填补',
     ],
     samples: item.samples,

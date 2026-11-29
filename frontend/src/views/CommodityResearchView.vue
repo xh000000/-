@@ -1,5 +1,5 @@
 <template>
-  <PageContainer title="品种研究">
+  <PageContainer title="品种研究" class="commodity-research">
     <template #actions>
       <ResearchBasket :preferred-report-id="originReport?.id" :preferred-section-id="originSection" />
       <ResearchTemplates v-if="commodity" :key="'templates-' + commodity.id" :commodity="commodity"
@@ -9,34 +9,49 @@
       <el-button :loading="loading" :disabled="!commodity" @click="refreshResearch">刷新研究数据</el-button></template>
 
     <div class="commodity-picker panel">
-      <label for="research-commodity">研究品种</label>
+      <div class="commodity-identity"><span class="context-label">研究品种</span><h1>{{ commodity?.name || '选择研究品种' }} <small>{{ commodity?.code }}</small></h1></div>
+      <div class="picker-control"><label for="research-commodity" class="context-label">切换品种</label>
       <el-select id="research-commodity" :model-value="commodity?.id" filterable
         placeholder="选择品种" aria-label="研究品种" @change="chooseCommodity">
         <el-option-group v-for="sector in sectors" :key="sector.name" :label="sector.name">
           <el-option v-for="item in sector.items" :key="item.id" :value="item.id"
             :label="[item.name, item.code].filter(Boolean).join(' · ')" />
         </el-option-group>
-      </el-select>
+      </el-select></div>
+      <p class="research-data-status" role="status">{{ loading ? '正在读取指标目录…' : indicatorError ? '指标目录读取失败' : catalog.length + ' 条匹配序列' }}<small v-if="lastCatalogRead">目录读取于 {{ lastCatalogRead }}</small></p>
     </div>
     <el-empty v-if="!commodity" description="品种库暂无启用的研究品种" />
     <template v-else>
+    <p v-if="originReport" class="report-context">当前研报：{{ originReport.title }}<span v-if="originSection"> · 已保留章节引用位置</span></p>
+    <nav class="research-tabs" role="tablist" aria-label="品种研究模块">
+      <button v-for="(tab,index) in researchTabs" :id="'research-tab-' + tab.id" :key="tab.id" role="tab" type="button" :aria-selected="activeTab === tab.id" :aria-controls="'research-panel-' + tab.id" :tabindex="activeTab === tab.id ? 0 : -1" @click="selectTab(tab.id)" @keydown="tabKeyboard($event,index)">{{ tab.label }}</button>
+    </nav>
+    <p class="module-description">{{ researchTabs.find(tab => tab.id === activeTab)?.description }}</p>
+    <div v-show="activeTab === 'overview'" id="research-panel-overview" role="tabpanel" aria-labelledby="research-tab-overview">
+    <div class="overview-summary">
+      <div><span>最新指标观测日期</span><strong>{{ loading || indicatorError ? '—' : latestObservation || '暂无观测' }}</strong><small>不同指标的观测日期可能不同</small></div>
+      <button type="button" @click="selectTab('outcomes')"><span>可见已发布研报</span><strong>{{ published.length }}<small>篇</small></strong><small>查看研究成果 →</small></button>
+      <button type="button" @click="selectTab('outcomes')"><span>在途观点</span><strong>{{ loading || viewpointError ? '—' : openPointCount }}<small>条</small></strong><small>{{ viewpointError ? '读取失败' : '查看观点与事件 →' }}</small></button>
+    </div>
     <section class="panel workspace-section" aria-label="指标概览">
-      <h2>指标概览</h2>
+      <div class="section-heading"><h2>核心指标</h2><span class="caption">多来源指标需手动选择，不自动混用口径</span></div>
       <el-alert v-if="indicatorError" :title="indicatorError" type="error" :closable="false" />
       <div v-else v-loading="loading" class="market-grid">
         <article v-for="group in groups" :key="group.id" class="market-card">
-          <h3>{{ group.label }}</h3>
+          <div class="card-heading"><h3>{{ group.label }}</h3><span class="caption">{{ group.items.length }} 条可选</span></div>
           <el-select v-if="group.items.length > 1 || (group.items.length && !selected[group.id])" v-model="choices[group.id]" :aria-label="'选择' + group.label" filterable>
               <el-option v-for="item in group.items" :key="keyOf(item)" :value="keyOf(item)" :label="labelOf(item)" />
           </el-select>
           <template v-if="selected[group.id]">
             <strong>{{ format(selected[group.id].last_value) }} <small>{{ selected[group.id].unit }}</small></strong>
             <p class="caption">{{ labelOf(selected[group.id]) }} · {{ selected[group.id].last_date || '无日期' }}</p>
-            <el-tag v-if="selected[group.id].stale" type="warning">数据滞后 {{ selected[group.id].stale_days }} 天</el-tag>
+            <el-tag v-if="isSampleSource(selected[group.id].source)" type="warning" size="small">模拟／样例</el-tag>
+            <el-button link type="primary" :loading="analysisLoading" @click="openAnalysis(selected[group.id], 'correlation')">指标分析</el-button>
           </template>
           <p v-else-if="!loading" class="caption">{{ group.items.length ? "请选择指标" : "未找到入库的" + commodity.name + group.label + "指标" }}</p>
         </article>
       </div>
+      <p v-if="!loading && !indicatorError && !catalog.length" class="data-empty">当前品种暂无匹配的入库指标，可到指标查询核对品种绑定与数据来源。<router-link :to="{name:'indicators',query:{commodity:commodity.name}}">查询品种指标</router-link></p>
       <p v-if="!indicatorError && catalog.length" class="caption">匹配 {{ catalog.length }} 条{{ commodity.name }}指标序列。优先按指标管理里的品种绑定识别，历史未绑定指标按名称、别名或代码匹配。</p>
     </section>
 
@@ -68,6 +83,8 @@
       </div>
     </section>
 
+    </div>
+    <div v-if="visitedTabs.includes('structure')" v-show="activeTab === 'structure'" id="research-panel-structure" role="tabpanel" aria-labelledby="research-tab-structure" :key="'structure-' + moduleVersions.structure">
     <TermStructure :key="commodity.id" :indicators="catalog" :commodity="commodity" :today="today"
       :preferred-report-id="originReport?.id" :preferred-section-id="originSection"
       @history="({ near, far }) => openAnalysis(near, 'spread', far, 'difference')" />
@@ -77,12 +94,16 @@
 
     <MemberPositions :key="'member-positions-' + commodity.id" :commodity="commodity" :today="today" />
 
+    </div>
+    <div v-if="visitedTabs.includes('supply')" v-show="activeTab === 'supply'" id="research-panel-supply" role="tabpanel" aria-labelledby="research-tab-supply" :key="'supply-' + moduleVersions.supply">
     <SupplyBalance :key="'balance-' + commodity.id" :commodity="commodity" :today="today"
       :preferred-report-id="originReport?.id" :preferred-section-id="originSection" />
 
     <PlantMaintenance @changed="timelineVersion++" :key="'plants-' + commodity.id" :commodity="commodity" :today="today"
       :preferred-report-id="originReport?.id" :preferred-section-id="originSection" />
 
+    </div>
+    <div v-if="visitedTabs.includes('outcomes')" v-show="activeTab === 'outcomes'" id="research-panel-outcomes" role="tabpanel" aria-labelledby="research-tab-outcomes" :key="'outcomes-' + moduleVersions.outcomes">
     <ResearchTimeline :key="'timeline-' + commodity.id" :commodity="commodity" :today="today"
       :reports="published" :viewpoints="viewpoints" :viewpoint-error="viewpointError"
       :viewpoints-loading="loading" :refresh-version="timelineVersion" @refresh-viewpoints="load" />
@@ -104,7 +125,7 @@
         <el-alert v-if="viewpointError" :title="viewpointError" type="error" :closable="false" />
         <ul v-else-if="pending.length" class="research-list">
           <li v-for="item in pending" :key="item.id">
-            <div><el-tag size="small">{{ item.direction || '未标注' }}</el-tag> <span>{{ item.basis || '暂无观点说明' }}</span></div>
+            <div><el-tag size="small">{{ item.direction || '未标注' }}</el-tag> <router-link :to="{name:'viewpoints',query:{tab:'records',point:String(item.id)}}">{{ item.basis || '暂无观点说明' }}</router-link></div>
             <span class="caption">{{ item.expire_date ? (item.expire_date <= today ? '已到期 · ' : '观察截止 · ') + item.expire_date : '未设观察截止日' }}</span>
           </li>
         </ul>
@@ -112,6 +133,10 @@
       </section>
     </div>
 
+    </div>
+    <div v-if="visitedTabs.includes('market')" v-show="activeTab === 'market'" id="research-panel-market" role="tabpanel" aria-labelledby="research-tab-market" :key="'market-panel-' + moduleVersions.market">
+      <MarketOverview :key="'market-' + commodity.id" :commodities="sectors.flatMap(sector => sector.items)" :initial="commodity.name" />
+    </div>
     <IndicatorAnalysis v-if="detail" :key="detail.id" v-model="analysisVisible" :indicator="detail.indicator"
       :series="detail.series" :indicators="catalog" :range="detail.range" :initial-tab="detail.tab"
       :initial-comparison="detail.comparison" :initial-spread-mode="detail.spreadMode" :preferred-report-id="originReport?.id" :preferred-section-id="originSection" />
@@ -120,11 +145,12 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import ResearchBasket from '../components/ResearchBasket.vue';
 import PageContainer from '../components/PageContainer.vue';
+import MarketOverview from '../components/MarketOverview.vue';
 import ResearchTimeline from '../components/ResearchTimeline.vue';
 import PlantMaintenance from '../components/PlantMaintenance.vue';
 import SupplyBalance from '../components/SupplyBalance.vue';
@@ -135,9 +161,36 @@ import TermStructure from '../components/TermStructure.vue';
 import IndicatorAnalysis from '../components/IndicatorAnalysis.vue';
 import { api } from '../api';
 import { commodities, reports } from '../store/session';
+import { isSampleSource } from '../utils/weeklyChartGroup';
 import { compareSpread } from '../utils/indicatorAnalysis';
 
 const route = useRoute(), router = useRouter();
+const researchTabs = [
+  {id:'overview',label:'研究概览',description:'先核对现货、期货和库存的来源与日期，再开展基差和季节性分析。'},
+  {id:'structure',label:'结构与持仓',description:'查看期限结构、跨期价差、持仓仓单与会员排名。'},
+  {id:'supply',label:'供需与装置',description:'核对月度供需平衡、装置检修和产量影响。'},
+  {id:'outcomes',label:'事件与成果',description:'按研究脉络串联事件、已发布研报和待回溯观点。'},
+  {id:'market',label:'跨品种对照',description:'手动选择对照品种，核对各品种指标来源与观测日期。'},
+];
+const activeTab = ref('overview'), visitedTabs = ref(['overview']);
+const moduleVersions = reactive({structure:0,supply:0,outcomes:0,market:0});
+function selectTab(id) {
+  if (!researchTabs.some(tab => tab.id === id)) return;
+  activeTab.value = id;
+  if (!visitedTabs.value.includes(id)) visitedTabs.value.push(id);
+}
+function tabKeyboard(event,index) {
+  let next;
+  if (event.key === 'ArrowRight') next = (index + 1) % researchTabs.length;
+  if (event.key === 'ArrowLeft') next = (index + researchTabs.length - 1) % researchTabs.length;
+  if (event.key === 'Home') next = 0;
+  if (event.key === 'End') next = researchTabs.length - 1;
+  if (next === undefined) return;
+  const parent = event.currentTarget.parentElement;
+  event.preventDefault(); selectTab(researchTabs[next].id);
+  nextTick(() => parent?.querySelectorAll('[role="tab"]')[next]?.focus());
+}
+const lastCatalogRead = ref('');
 const originReport = computed(() => reports.value.find(item => String(item.id) === route.query.report));
 const originSection = computed(() => typeof route.query.section === 'string' ? route.query.section : undefined);
 function returnToReport() {
@@ -232,6 +285,8 @@ const published = computed(() => {
       (section.commodity_ids || []).some(id => Number(id) === Number(current.id)))))
     .sort((a, b) => (b.published_at || '').localeCompare(a.published_at || '') || b.id - a.id);
 });
+const latestObservation = computed(() => catalog.value.map(item => item.last_date || '').sort().at(-1));
+const openPointCount = computed(() => viewpoints.value.filter(item => item.status === '在途').length);
 const pending = computed(() => viewpoints.value.filter(item => item.status === '在途').sort((a, b) =>
   (a.expire_date || '9999').localeCompare(b.expire_date || '9999') || b.id - a.id).slice(0, 6));
 
@@ -281,7 +336,7 @@ async function openAnalysis(indicator, tab, comparison, spreadMode = 'basis') {
 }
 
 function refreshResearch() {
-  timelineVersion.value++;
+  if (activeTab.value !== 'overview') moduleVersions[activeTab.value]++;
   return load();
 }
 async function load() {
@@ -296,6 +351,7 @@ async function load() {
   ]);
   if (revision !== loadRevision) return;
   if (indicatorsResult.status === 'fulfilled') {
+    lastCatalogRead.value = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date());
     catalog.value = (indicatorsResult.value.indicators || [])
       .sort((a, b) => (b.last_date || '').localeCompare(a.last_date || '') || labelOf(a).localeCompare(labelOf(b)));
     for (const group of groups.value) {
@@ -316,6 +372,7 @@ async function load() {
   loading.value = false;
 }
 watch(() => commodity.value?.id, () => {
+  visitedTabs.value = ['overview']; activeTab.value = 'overview'; lastCatalogRead.value = '';
   analysisRevision++;
   analysisLoading.value = false;
   analysisVisible.value = false;
@@ -333,8 +390,35 @@ watch(() => commodity.value?.id, () => {
 </script>
 
 <style scoped>
-.commodity-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 18px; margin-bottom: 16px; }
-.commodity-picker .el-select { width: min(100%, 340px); }
+.commodity-research :deep(.page-container__body) { scroll-behavior:smooth; }
+.commodity-identity { min-width:140px; }
+.context-label { color:var(--el-text-color-secondary); font-size:11px; }
+.commodity-identity h1 { font-size:25px; margin:4px 0 0; line-height:1.3; font-weight:650; }
+.commodity-identity h1 small { color:var(--el-text-color-secondary); font-size:13px; font-weight:400; margin-left:5px; }
+.picker-control { display:flex; flex-direction:column; gap:6px; min-width:180px; }
+.research-data-status { margin:0 0 0 auto; font-size:13px; text-align:right; }
+.research-data-status small { display:block; color:var(--el-text-color-secondary); font-size:11px; margin-top:6px; }
+.research-tabs { display:flex; gap:8px; overflow-x:auto; padding:0 0 1px; border-bottom:1px solid var(--el-border-color-light); }
+.research-tabs button { border:0; border-bottom:2px solid transparent; background:none; color:var(--el-text-color-regular); font:inherit; font-size:13px; padding:13px 16px; cursor:pointer; white-space:nowrap; }
+.research-tabs button[aria-selected="true"] { color:var(--el-color-primary); border-bottom-color:var(--el-color-primary); font-weight:600; }
+.research-tabs button:focus-visible { outline:2px solid var(--el-color-primary); outline-offset:-3px; }
+.module-description { margin:13px 0 18px; font-size:12px; color:var(--el-text-color-secondary); line-height:1.7; }
+.report-context { padding:10px 14px; margin:0 0 12px; background:var(--el-color-primary-light-9); border-radius:6px; font-size:12px; color:var(--el-color-primary); }
+.overview-summary { display:grid; grid-template-columns:1.4fr 1fr 1fr; gap:12px; margin-bottom:16px; }
+.overview-summary > div,.overview-summary > button { display:flex; flex-direction:column; gap:9px; align-items:flex-start; text-align:left; padding:16px 18px; border:1px solid var(--el-border-color-light); border-radius:8px; background:var(--el-bg-color); color:var(--el-text-color-primary); font:inherit; min-width:0; }
+.overview-summary > button { cursor:pointer; }
+.overview-summary > button:hover { border-color:var(--el-color-primary); }
+.overview-summary span { font-size:12px; color:var(--el-text-color-secondary); }
+.overview-summary strong { font-size:22px; font-variant-numeric:tabular-nums; font-weight:600; }
+.overview-summary small { font-size:11px; color:var(--el-text-color-secondary); font-weight:400; }
+.overview-summary strong small { margin-left:6px; }
+.card-heading { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.market-card .el-button.is-link { margin-top:8px; }
+.data-empty { padding:12px; border-radius:6px; background:var(--el-fill-color-light); font-size:12px; line-height:1.8; }
+.data-empty a { display:inline-block; margin-left:8px; }
+
+.commodity-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; padding: 18px 20px; margin-bottom: 14px; }
+.commodity-picker .el-select { width: min(100%, 270px); }
 .workspace-section { padding: 18px; margin-bottom: 16px; min-width: 0; }
 h2 { margin: 0 0 12px; font-size: 17px; }
 h3 { margin: 0 0 8px; font-size: 15px; }
@@ -348,5 +432,5 @@ h3 { margin: 0 0 8px; font-size: 15px; }
 .research-list { list-style: none; padding: 0; margin: 0; }
 .research-list li { display: grid; gap: 4px; border-bottom: 1px solid var(--el-border-color-lighter); padding: 8px 0; overflow-wrap: anywhere; }
 .research-list li:last-child { border-bottom: 0; }
-@media (max-width: 720px) { .market-grid, .analysis-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .overview-summary { grid-template-columns:1fr; } .research-data-status { margin-left:0; text-align:left; } .commodity-picker { gap:16px; } .market-grid, .analysis-grid { grid-template-columns: 1fr; } }
 </style>

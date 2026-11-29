@@ -1965,3 +1965,6 @@ app.include_router(plant_maintenance.router)
 
 import member_positions
 app.include_router(member_positions.router)
+
+import weekly_boards
+app.include_router(weekly_boards.router)
